@@ -15,6 +15,7 @@ from solaire.web.management.settings_routes import router as management_settings
 from solaire.web.management.help_routes import router as management_help_router
 from solaire.web.management.update_discovery import router as update_discovery_router
 from solaire.web.management.update_inbox import router as update_inbox_router
+from solaire.web.management.operations import router as operations_router
 from solaire.web.routers.learning_progress import router as learning_progress_router
 from solaire.web.routers import (
     ai_pregrade_tasks,
@@ -42,6 +43,7 @@ def register_routes(app: FastAPI) -> None:
         management_help_router,
         update_discovery_router,
         update_inbox_router,
+        operations_router,
         paper_router,
         student_router,
         learning_progress_router,

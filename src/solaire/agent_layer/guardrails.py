@@ -221,6 +221,16 @@ def check_tool_call(
 
 
 def human_confirmation_message(tool_name: str, args: dict) -> str:
+    if tool_name in {"content.item_tags", "content.move_item", "content.folder_update", "content.folder_create", "content.tag_save"}:
+        names = {"scope": "类型", "item_id": "目标", "folder_id": "文件夹", "name": "名称", "tag_ids": "替换后的标签",
+                 "parent_id": "上级目录", "kind": "目录类型", "color": "颜色"}
+        detail = "；".join(f"{name}：{str(args[key])[:180]}" for key, name in names.items() if key in args)
+        return f"确认整理内容？{detail}。"
+    if tool_name in {"exam.workspace_save", "exam.workspace_delete", "exam.export_paper", "bank.delete_item", "paper.manual_grade", "paper.complete_grading", "paper.revoke_publication"}:
+        names = {"paper_id":"试卷", "exam_id":"组卷", "export_label":"导出名", "subject":"学科", "attempt_id":"答卷",
+                 "question_id":"题目", "score":"分数", "publication_id":"发布记录", "template_ref":"模板"}
+        detail = "；".join(f"{name}：{str(args[key])[:120]}" for key, name in names.items() if key in args)
+        return "确认执行 " + tool_name + "？" + detail
     if tool_name == "paper.publish_wrong_question_practice":
         recipient = f"仅学生 {args['student_id']}" if args.get("student_id") else f"班级 {args.get('class_id') or '未指定'}"
         return f"发布错题练习「{args.get('title') or '未命名'}」给{recipient}？来源发布：{args.get('source_publication_id') or '未指定'}。"
@@ -231,7 +241,9 @@ def human_confirmation_message(tool_name: str, args: dict) -> str:
         classes = args.get("class_names") or args.get("class_ids") or []
         recipients = f"指定学生：{'、'.join(map(str, students))}" if students else f"班级：{'、'.join(map(str, classes))}"
         timing = f"开始：{args.get('start_at') or '立即'}；截止：{args.get('end_at') or '不限'}"
-        return f"确认发布试卷「{paper}」？文件夹：{folder}；{recipients}；{timing}。请核对后继续。"
+        return (f"确认发布试卷「{paper}」？文件夹：{folder}；{recipients}；{timing}；"
+                f"学科：{args.get('subject') or '试卷默认'}；限时：{args.get('time_limit_minutes') or 0} 分钟（0 不限）；"
+                f"提交方式：{args.get('submission_mode') or 'online'}。请核对后继续。")
     if tool_name == 'bank.create_items':
         questions = args.get('questions') or []
         ids = '、'.join(str(q.get('question_id', '')) for q in questions[:12] if isinstance(q, dict))

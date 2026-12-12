@@ -66,7 +66,7 @@ def tool_content_move_item(ctx: InvocationContext, args: dict[str, Any]) -> Tool
         if scope == "paper":
             assign_paper_folder(default_platform_root(), _actor(ctx), item_id, folder_id)
         else:
-            assign_folder_item(default_platform_root(), _actor(ctx), scope=scope, item_id=item_id, folder_id=folder_id)
+            assign_folder_item(default_platform_root(), _actor(ctx), scope=scope, item_id=item_id, folder_id=folder_id, agent=True)
         return {"ok": True}
     return _run(invoke)
 
@@ -83,5 +83,5 @@ def tool_content_item_tags(ctx: InvocationContext, args: dict[str, Any]) -> Tool
         if not isinstance(tag_ids, list):
             raise ValueError("tag_ids 必须是数组")
         return {"tag_ids": set_item_tags(default_platform_root(), _actor(ctx), scope=_required(args, "scope"),
-            item_id=_required(args, "item_id"), tag_ids=[str(item) for item in tag_ids])}
+            item_id=_required(args, "item_id"), tag_ids=[str(item) for item in tag_ids], agent=True)}
     return _run(invoke)

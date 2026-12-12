@@ -545,6 +545,8 @@ def test_teacher_profile_teacher_student_profile_snapshot_deduplication(
 
     # Verify recent_exams doesn't leak answer_key_json
     assert "answer_key_json" not in profile["recent_exams"][0]
+    assert "question_payload_json" not in profile["recent_exams"][0]
+    assert sum(t["wrong"] for t in profile["topics"]) >= 1
     assert profile["recent_exams"][0]["score"] == 5
     assert profile["recent_exams"][0]["score_percent"] == 50.0
 
@@ -628,6 +630,10 @@ def test_teacher_profile_profile_version_splitting_and_fallback_labels(
         )
 
     # Revoke second publication and publish third with corrupted question snapshot
+    comparison = web_client.get("/api/teacher/paper-comparison", headers=teacher, params={
+        "paper_id": paper_id, "before": pub1["id"], "after": pub2["id"]})
+    assert comparison.status_code == 200
+    assert any(c["question_id"] == "math/q1" for c in comparison.json()["changes"])
     revoked2 = web_client.delete(f"/api/papers/{paper_id}/publications/{pub2['id']}", headers=teacher)
     assert revoked2.status_code == 200
 

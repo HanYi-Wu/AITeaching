@@ -34,6 +34,13 @@ it("captures regular controls plus currently visible page text without form or h
   expect(readVisibleText(page, 3)).toBe("试卷进");
 });
 
+it("masks identities in both the control and the visible context", () => {
+  const page = renderPage('<button aria-label="选择小林"><span data-agent-identity>小林 3021</span></button><p>学号：3021 邮箱：test@example.com</p>');
+  const result = JSON.stringify(readPageSelection(page.querySelector("button"), "student_profile"));
+  expect(result).not.toMatch(/小林|3021|example/);
+  expect(result).toContain("[学生]");
+});
+
 it("keeps valid marked resource IDs and supports visible unmarked text and image controls", () => {
   const page = renderPage(`<section data-agent-target="bank-question" data-agent-resource-id="math/数列/q1"><p>题目</p></section>
     <img alt="分数组成图" src="/internal/image">

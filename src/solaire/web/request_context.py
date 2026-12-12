@@ -33,6 +33,8 @@ def _require_root() -> Path:
 
 
 async def bind_request_context(request: Request, call_next):
+    import time
+    started = time.monotonic()
     rejection = await enforce_public_access(request)
     if rejection is not None:
         return rejection
@@ -57,6 +59,7 @@ async def bind_request_context(request: Request, call_next):
 
     actor_token = actor.set(user or getattr(request.state, "platform_user", None))
     operation_user = user or getattr(request.state, "platform_user", None)
+    response = None
     try:
         try:
             response = await call_next(request)
@@ -84,3 +87,7 @@ async def bind_request_context(request: Request, call_next):
     finally:
         actor.reset(actor_token)
         _graph_request_user.reset(ctx_token)
+        stats = getattr(getattr(request.scope.get("app"), "state", None), "measurements", None)
+        if stats and request.url.path.startswith("/api/"):
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            stats.observe(operation_user, route, getattr(response, "status_code", 500), started)

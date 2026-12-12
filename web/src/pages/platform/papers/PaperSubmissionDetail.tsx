@@ -31,7 +31,7 @@ export function PaperSubmissionDetail({ submission, busy, scanImageUrls, onSugge
     <article className="or-g51-static-card rounded-2xl border border-[var(--or-outline)] bg-[var(--or-card)] p-5 shadow-sm space-y-5">
       {/* Student Meta Header */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-[var(--or-outline)] pb-4">
-        <div className="min-w-0">
+        <div data-agent-identity="" className="min-w-0">
           <h4 className="text-base font-semibold text-[var(--or-text)]">
             {submission.student_name || submission.student_no}
           </h4>

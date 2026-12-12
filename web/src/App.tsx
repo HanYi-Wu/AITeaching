@@ -150,6 +150,17 @@ function AppShell() {
       setTeacherSettingsOpen(true);
     } else setPage("settings");
   }, [currentUser?.role]);
+  useEffect(() => {
+    if (currentUser?.role !== "teacher" || currentUser.must_change_password) return;
+    const navigate = (event: Event) => {
+      const page = (event as CustomEvent<AppPage>).detail;
+      if (!["teacher-home","graph","bank","template","compose","papers","students","analysis","settings","help"].includes(page)) return;
+      event.preventDefault();
+      if (page === "settings") openSettings(); else setPage(page);
+    };
+    window.addEventListener("originreach:teacher-navigation", navigate);
+    return () => window.removeEventListener("originreach:teacher-navigation", navigate);
+  }, [currentUser, openSettings]);
   const openGuide = () => window.dispatchEvent(new Event("eh-replay-teacher-guide"));
   const [infoAccountId, setInfoAccountId] = useState<string | null>(null);
   const [assistantMounted, setAssistantMounted] = useState(false);

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.release_verify import update_worker
+from solaire.web.platform_db import init_platform_db, platform_db_path
 
 
 @pytest.mark.parametrize("healthy", [True, False])
@@ -70,7 +71,15 @@ def test_worker_can_activate_backend_only_after_snapshot_rehearsal(monkeypatch, 
     assert update_worker.run_due_preflight(*args, now=now, backend_slots=config) == "preflight_passed"
     assert not calls
     monkeypatch.setattr(update_worker, "rehearse_platform_migration", lambda *a: {"schema_unchanged": True})
-    assert update_worker.run_due_preflight(*args, now=now, backend_slots=config, platform_db=tmp_path / "db") == "backend_applied"
+    assert update_worker.run_due_preflight(*args, now=now, backend_slots=config, platform_db=tmp_path / "db") == "waiting_for_database"
+    init_platform_db(tmp_path)
+    db = platform_db_path(tmp_path)
+    reasons = iter([None, "waiting_for_exam"])
+    with monkeypatch.context() as patch:
+        patch.setattr(update_worker, "_hold_reason", lambda *_: next(reasons))
+        assert update_worker.run_due_preflight(*args, now=now, backend_slots=config, platform_db=db) == "waiting_for_exam"
+        assert not calls
+    assert update_worker.run_due_preflight(*args, now=now, backend_slots=config, platform_db=db) == "backend_applied"
     assert calls[0][0][1:] == (ids, "1.7.5") and calls[0][1]["schema_unchanged"] is True
     assert json.loads(status_path.read_text())["switch_seconds"] == 0.5
 

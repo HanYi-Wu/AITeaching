@@ -14,6 +14,7 @@ from solaire.web import offline_frontend
 from solaire.web.management import update_inbox
 from tools.release_verify.build_update_zip import build_update_zip
 from tools.release_verify.update_worker import run_due_preflight
+from solaire.web.platform_db import init_platform_db, platform_db_path
 
 
 def test_repeat_update_upload_preflight_activation_and_rollback_without_restart(monkeypatch, tmp_path):
@@ -52,6 +53,7 @@ def test_repeat_update_upload_preflight_activation_and_rollback_without_restart(
     api.dependency_overrides[update_inbox.current_platform_user] = lambda: {"role": "admin"}
     url = "/api/admin/system/update-package"
     args = (inbox, public_key, __version__, base, tmp_path, Path(sys.executable))
+    init_platform_db(tmp_path)
     with TestClient(api) as admin, TestClient(offline_frontend.app) as public:
         assert "original release" in public.get("/").text
         for package, version in zip(packages, (first, second), strict=True):
@@ -59,7 +61,7 @@ def test_repeat_update_upload_preflight_activation_and_rollback_without_restart(
             assert uploaded.status_code == 201, uploaded.text
             package_id = uploaded.json()["package_id"]
             assert admin.post(url + "/schedule", json={"package_id": package_id}).status_code == 202
-            assert run_due_preflight(*args, frontend_store=store) == "frontend_applied"
+            assert run_due_preflight(*args, frontend_store=store, platform_db=platform_db_path(tmp_path)) == "frontend_applied"
             assert public.get("/_eh_release").json()["frontend_version"] == version
             if version == first:
                 assert admin.delete(url + "/" + package_id).status_code == 200

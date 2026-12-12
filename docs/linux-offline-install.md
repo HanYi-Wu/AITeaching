@@ -72,7 +72,8 @@ PYTHONPATH=src python -m tools.release_verify.build_update_zip --base /path/to/o
 
 - 网关配置 `EH_BACKEND_RELEASE_STORE`、`EH_BACKEND_URL`、`EH_BACKEND_STANDBY_URL`。备用服务仅绑定 `127.0.0.1`。纯前端无重启更新另外配置 `EH_FRONTEND_RELEASE_STORE`。
 - 后端双实例使用同一服务账号的 `educationhelper-backend@primary.service` 和 `educationhelper-backend@standby.service`。模板服务通过已固定的运维工具目录调用 `python -m tools.release_verify.backend_slot_runner --slot %i --store <槽位目录> --runtime-python <已安装运行时> --initial-release <初始版本目录> --primary-port <主端口>`。主、备和网关端口必须不同；两个后端都使用同一份由运维维护的生产数据配置。
-- 可通过本机 systemd 用户定时器定期运行 `tools.release_verify.update_worker`。默认只预检后端；只有确认发布包支持新旧版本并行，并配置 `--platform-db` 和 `--enable-compatible-backend-rollout <槽位目录>` 后才尝试后端切换。混合包要求前端与后端共享同一个发布目录，两者通过同一份指针切换。运行时依赖、数据库结构变化不走自动热切换路径。
+- 可通过本机 systemd 用户定时器定期运行 `tools.release_verify.update_worker`。从 1.9.0 起，使用 `--frontend-store` 或 `--enable-compatible-backend-rollout <槽位目录>` 切换版本必须传 `--platform-db <平台实际使用的 platform.db 绝对路径>`。正在作答、已进入明确起止时间的考试窗口或数据库无法读取时，更新会延至下一次定时执行。紧急回滚不受此限制。
+- 默认只预检后端。只有确认发布包支持新旧版本并行，才可启用后端切换。混合包要求前端与后端共享同一个发布目录，两者通过同一份指针切换。运行时依赖、数据库结构变化不走自动热切换路径。
 - 候选启动及独立健康检查通过后才切流。旧实例保留以完成已有请求；新实例经网关检查失败时自动恢复原路由。只有**单实例、单 worker** 的网关可启用自动排空，须在网关和独立更新器上配置同一个 `EH_UPDATE_DRAIN_TOKEN`，并在外部代理封禁 `/_eh_backend_drain`。排空确认不可用或仍有请求时不会强行停止旧实例；多 worker 部署禁用该令牌，由运维确认排空后再复用。页面计时是网关切换和验证耗时，不代表实际业务中断时长。
 - 激活成功后，管理员可以在当前任务中申请回滚。前端包恢复上一个静态发布；兼容后端或混合包重新检查上一槽位后恢复路由，不回写生产数据库。「结束任务」会清理暂存包并记录最近结束的任务，不删除已安装版本、静态资源或业务数据；如需从页面回滚，请先执行回滚再结束任务。
 

@@ -15,6 +15,7 @@ import { ContentWithPrimeBrush as KatexText } from "../../../components/ContentW
 import { useAgentActions } from "../../../contexts/AgentContext";
 import { SelectionIndicator } from "../../../design-system/SelectionIndicator";
 import { cn } from "../../../lib/utils";
+import { formatSubjectLabel } from "../../../lib/subjectLabels";
 import { confirmDialog } from "../../../lib/confirmDialog";
 import {
   getTeacherStudentProfile,
@@ -43,6 +44,35 @@ function formatSeconds(seconds?: number | null): string {
 
 function classLabel(name: string, grade?: string | null): string {
   return grade && !name.includes(grade) ? `${name} · ${grade}` : name;
+}
+
+function StudyTrend({profile}: {profile: TeacherStudentProfile}) {
+  const scores = profile.recent_exams.filter(exam => exam.score_percent != null);
+  const [subject, setSubject] = useState("");
+  const subjects = [...new Set(scores.map(e => formatSubjectLabel(e.subject, "未分科")))];
+  const selected = subjects.includes(subject) ? subject : subjects[0];
+  const series = scores.filter(e => formatSubjectLabel(e.subject, "未分科") === selected).slice(0, 6).reverse();
+  const size = Math.floor(series.length / 2);
+  const mean = (group: typeof series) => group.reduce((sum, exam) => sum + (exam.score_percent ?? 0), 0) / group.length;
+  const delta = size ? mean(series.slice(-size)) - mean(series.slice(0,size)) : 0;
+  return <section className="or-g52-surface-card space-y-3 p-5 text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">学习趋势</h3>
+      {subjects.length > 1 && <select className="rounded-lg border bg-or-card p-1" aria-label="趋势学科" value={selected} onChange={e => setSubject(e.target.value)}>
+        {subjects.map(s => <option key={s}>{s}</option>)}</select>}
+    </div>
+    <p className="text-xs text-or-muted">{selected ? selected + " · 最近 20 条记录中已发布的成绩，最多显示 6 次，含个人练习。" : "所选时段最近 20 条记录中暂无已发布成绩。"}</p>
+    {series.map(e => <div key={e.attempt_id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_4rem] items-center gap-2 text-xs">
+      <span className="truncate" title={e.title}>{e.recipient_scope==="student" ? "个人 · " : "班级 · "}{e.title}</span>
+      <progress className="w-full accent-[var(--or-primary)]" aria-label={e.title} max={100} value={e.score_percent??0} />
+      <b className="text-right">{e.score_percent}%</b>
+    </div>)}
+    <p>{size ? "最近 " + size + " 次与图中最早 " + size + " 次相比，平均得分率" + (Math.abs(delta) < 0.05 ? "持平。" : (delta > 0 ? "提高 " : "下降 ") + Math.abs(delta).toFixed(1) + " 个百分点。") : "同学科至少需要两次已发布成绩才能比较。"}</p>
+    {!!profile.topics?.length && <div className="border-t pt-3">
+      <h4 className="mb-2 font-semibold">所选时段各科知识点 · 错题数 / 已判定题数</h4>
+      <div className="flex flex-wrap gap-2">{profile.topics.slice(0,8).map(t => <span key={t.name} className="rounded-lg bg-or-block p-2 text-xs">{t.name} · {t.wrong}/{t.total}</span>)}</div>
+    </div>}
+  </section>;
 }
 
 export function TeacherStudentInsightsWorkspace({ onError, onOpenPaper, onAssignStudent }: Props) {
@@ -149,7 +179,7 @@ export function TeacherStudentInsightsWorkspace({ onError, onOpenPaper, onAssign
             current_page: "student_profile",
             selected_resource_type: "student",
             selected_resource_id: profile.student.id,
-            summary: `学生分析：${profile.student.display_name}，完成率 ${profile.summary.completion_rate}%，平均得分率 ${profile.summary.average_score_percent ?? "暂无"}%`,
+            summary: `学生分析：完成率 ${profile.summary.completion_rate}%，平均得分率 ${profile.summary.average_score_percent ?? "暂无"}%`,
           }
         : { current_page: "student_profile", summary: "教师学生分析：可按班级、姓名和日期查看" },
     );
@@ -270,8 +300,8 @@ export function TeacherStudentInsightsWorkspace({ onError, onOpenPaper, onAssign
                     isSelected ? "bg-[var(--or-primary-container)] text-[var(--or-on-container)] border border-[var(--or-outline)] font-semibold shadow-2xs" : "hover:bg-[var(--or-block)] text-[var(--or-muted)]"
                   }`}
                 >
-                  <span className="block font-medium text-[var(--or-text)]">{student.display_name}</span>
-                  <span className="mt-0.5 block text-xs text-[var(--or-muted)]">
+                  <span data-agent-identity="" className="block font-medium text-[var(--or-text)]">{student.display_name}</span>
+                  <span data-agent-identity="" className="mt-0.5 block text-xs text-[var(--or-muted)]">
                     {student.student_no} · {student.class_name}
                   </span>
                 </button>
@@ -332,8 +362,8 @@ export function TeacherStudentInsightsWorkspace({ onError, onOpenPaper, onAssign
               </button>
               <section className="flex flex-wrap items-center justify-between gap-3 or-g52-surface-card p-5">
                 <div>
-                  <h2 className="text-xl font-bold text-[var(--or-text)] tracking-tight">{profile.student.display_name}</h2>
-                  <p className="mt-1 text-xs text-[var(--or-muted)]">
+                  <h2 data-agent-identity="" className="text-xl font-bold text-[var(--or-text)] tracking-tight">{profile.student.display_name}</h2>
+                  <p data-agent-identity="" className="mt-1 text-xs text-[var(--or-muted)]">
                     {profile.student.student_no} · {selectedStudent?.class_name}
                   </p>
                 </div>
@@ -382,6 +412,7 @@ export function TeacherStudentInsightsWorkspace({ onError, onOpenPaper, onAssign
                 />
               </section>
 
+              <StudyTrend profile={profile} />
               <section className="or-g52-surface-card p-5">
                 <h3 className="font-semibold text-[var(--or-text)] text-sm tracking-tight">个人分析维度</h3>
                 <div className="mt-3.5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
@@ -389,7 +420,8 @@ export function TeacherStudentInsightsWorkspace({ onError, onOpenPaper, onAssign
                     <div key={axis.id} className="rounded-xl border border-[var(--or-outline)] bg-[color-mix(in_srgb,var(--or-page)_70%,transparent)] p-3">
                       <div className="flex justify-between text-xs font-medium text-[var(--or-muted)]">
                         <span>{axis.label}</span>
-                        <b className="font-mono text-[var(--or-text)]">{axis.value}%</b>
+                        <b className="font-mono text-[var(--or-text)]">{((axis.id === "score" || axis.id === "module_mastery") && !profile.summary.graded_exam_count)
+                          || (["time_efficiency","behavior"].includes(axis.id) && !profile.summary.submitted_exam_count) ? "—" : axis.value + "%"}</b>
                       </div>
                       <div className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--or-inset)]">
                         <div
@@ -499,7 +531,7 @@ export function TeacherStudentInsightsWorkspace({ onError, onOpenPaper, onAssign
             <header className="flex items-center justify-between border-b border-[var(--or-outline)] px-4 py-3 sm:px-6 sm:py-4">
               <div>
                 <h2 className="text-base sm:text-lg font-bold text-[var(--or-text)] tracking-tight">
-                  {profile.student.display_name} · 易错题前 5
+                  <span data-agent-identity="">{profile.student.display_name}</span> · 易错题前 5
                 </h2>
                 <p className="text-xs text-[var(--or-muted)]">按真实错误次数排序，可按试卷筛选</p>
               </div>

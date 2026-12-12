@@ -408,7 +408,7 @@ function PaperClassPublishAudience({
                   }}
                   className="h-4 w-4 shrink-0 rounded border-[var(--or-outline)] text-[var(--or-on-container)] focus:ring-[var(--or-focus)]"
                 />
-                {student.display_name} · {student.student_no}
+                <span data-agent-identity="">{student.display_name} · {student.student_no}</span>
               </label>
             ))}
           </div>

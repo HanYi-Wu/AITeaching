@@ -26,6 +26,7 @@ from solaire.web.result_service import ResultServiceAdapter
 from solaire.web.routing import register_routes
 from solaire.web.management.update_discovery import ReleaseDiscovery
 from solaire.web.papers.deadline_worker import run_deadlines
+from solaire.web.management.operations import Measurements, periodic_backup
 
 
 @asynccontextmanager
@@ -33,10 +34,11 @@ async def lifespan(_app: FastAPI):
     state.init_from_env()
     worker = asyncio.create_task(_app.state.release_discovery.run())
     deadlines = asyncio.create_task(run_deadlines())
+    backup = asyncio.create_task(periodic_backup())
     try:
         yield
     finally:
-        for task in (worker, deadlines):
+        for task in (worker, deadlines, backup):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
@@ -47,6 +49,7 @@ def create_app() -> FastAPI:
     configure(result_port=ResultServiceAdapter())
     app = FastAPI(title="OriginReach API", version=__version__, lifespan=lifespan)
     app.state.release_discovery = ReleaseDiscovery()
+    app.state.measurements = Measurements()
 
     @app.exception_handler(PermissionError)
     async def permission_denied(_request, exc: PermissionError):

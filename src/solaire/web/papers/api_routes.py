@@ -25,9 +25,10 @@ from solaire.web.paper_service import preflight_offline_submission, analyze_pape
 from solaire.web.papers.api_models import PaperUpdateBody, PaperFromExamBody, PaperPublishBody, PaperPublicationUpdateBody, FolderCreateBody, FolderUpdateBody, TagBody, TagLinksBody, FolderItemBody, PaperAiGradeBody, PaperAnswerGradeBody, WrongQuestionPracticeBody, ReinforcementPracticeBody
 from solaire.web.papers.api_support import OFFLINE_SCAN_EXTENSIONS, OFFLINE_SCAN_MAX_FILES, OFFLINE_SCAN_MAX_FILE_BYTES, OFFLINE_SCAN_MAX_TOTAL_BYTES, OFFLINE_UPLOADER_EXE, _normalize_offline_scan, _optimize_normalized_png, _raise_api_error, require_content_project_root, current_organizer_teacher
 from solaire.web.content_organizer import assign_content_items
+from solaire.web.content_organizer import last_agent_change
 from solaire.web.papers.api_models import FolderItemsMoveBody
 from solaire.web.papers.teacher_workbench import teacher_workbench
-from solaire.web.papers.classroom import monitor
+from solaire.web.papers.classroom import monitor, compare_versions
 
 # Bound simultaneously decoded scans across requests, including their retained output.
 _scan_upload_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="offline-scan")
@@ -452,6 +453,14 @@ def live_monitor(publication_id: str, user: Annotated[dict, Depends(current_plat
     return monitor(require_platform_root(), user, publication_id)
 
 
+@router.get("/teacher/paper-comparison")
+def paper_comparison(paper_id: str, before: str, after: str, user: Annotated[dict, Depends(current_platform_user)]):
+    try:
+        return compare_versions(require_platform_root(), user, paper_id, before, after)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.get("/teacher/workbench")
 def read_teacher_workbench(user: Annotated[dict[str, Any], Depends(current_platform_user)]) -> dict[str, Any]:
     return teacher_workbench(require_platform_root(), user)
@@ -547,6 +556,22 @@ async def teacher_publish_reinforcement_practice(
     except (ValueError, PermissionError, FileNotFoundError, sqlite3.IntegrityError) as e:
         _raise_api_error(e)
     raise RuntimeError("unreachable")
+
+@router.get("/organizer/last-agent-change")
+def last_change(user: Annotated[dict, Depends(current_organizer_teacher)]):
+    try:
+        return last_agent_change(require_platform_root(), user)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/organizer/last-agent-change/{token}/undo")
+def undo_change(token: str, user: Annotated[dict, Depends(current_organizer_teacher)]):
+    try:
+        return last_agent_change(require_platform_root(), user, token)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
 
 @router.get("/organizer/folders")
 def organizer_folders(scope: Literal["template", "compose", "paper"], user: Annotated[dict[str, Any], Depends(current_organizer_teacher)]) -> dict[str, Any]:

@@ -39,6 +39,23 @@ def _answer_rows(attempt_id: str):
         ]
 
 
+def test_organizer_undo_respects_owner_and_intervening_changes(opened_student_attempt):
+    from solaire.web.content_organizer import assign_folder_item, list_folder_items, create_folder, last_agent_change
+    user, root = _db_user("teacher"), default_platform_root()
+    folder = create_folder(root, user, scope="compose", name="Exam")
+    assign_folder_item(root, user, scope="compose", item_id="draft", folder_id=folder["id"], agent=True)
+    token = last_agent_change(root, user)["token"]
+    with pytest.raises(ValueError):
+        last_agent_change(root, {**user, "id": "other"}, token)
+    last_agent_change(root, user, token)
+    assert list_folder_items(root, user, "compose") == {}
+    assign_folder_item(root, user, scope="compose", item_id="draft", folder_id=folder["id"], agent=True)
+    token = last_agent_change(root, user)["token"]
+    assign_folder_item(root, user, scope="compose", item_id="draft", folder_id=None)
+    with pytest.raises(ValueError):
+        last_agent_change(root, user, token)
+
+
 def test_private_review_and_live_attendance(web_client, opened_student_attempt):
     from tests.test_platform_student_api import _teacher_headers
     from solaire.web.papers.classroom import monitor

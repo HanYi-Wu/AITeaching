@@ -136,4 +136,10 @@ def tool_teacher_student_profile(ctx: InvocationContext, args: dict[str, Any]) -
             date_to=str(args.get("date_to") or "") or None,
         )
 
-    return _run(invoke)
+    def compact():
+        profile = invoke()
+        return {**profile, "topics": profile.get("topics", [])[:12],
+                "weak_questions": [{k: v for k, v in q.items() if k != "content"}
+                                   for q in profile.get("weak_questions", [])[:10]]}
+
+    return _run(compact)

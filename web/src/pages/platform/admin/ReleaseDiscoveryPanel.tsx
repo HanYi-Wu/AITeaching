@@ -16,7 +16,7 @@ type Status = {
 type Receipt = { package_id: string; version: string; base: string; file_count?: number; source?: "github";
   state: "verified" | "scheduled" | "preflighting" | "preflight_passed" | "preflight_failed" | "frontend_applied"
     | "rollback_requested" | "frontend_rolled_back" | "rollback_failed" | "backend_applied" | "backend_rolled_back"
-    | "download_queued" | "downloading" | "download_failed" | "waiting_for_drain";
+    | "download_queued" | "downloading" | "download_failed" | "waiting_for_drain" | "waiting_for_exam" | "waiting_for_database";
   run_at?: string; changed_count?: number; backend_changed?: boolean; schema_unchanged?: boolean;
   schema_before?: number; schema_after?: number; frontend_changed?: boolean; switch_seconds?: number };
 type Inbox = { enabled: boolean; pending: Receipt | null };
@@ -26,7 +26,7 @@ const labels: Record<Status["status"], string> = {
   disabled: "已关闭自动检查",
   unreachable: "无法检查更新，下次将自动重试",
   available: "有新版本可用",
-  current: "当前已是最新正式版",
+  current: "未发现更高版本",
 };
 
 export function ReleaseDiscoveryPanel() {
@@ -142,6 +142,8 @@ export function ReleaseDiscoveryPanel() {
       <p role="status">{inbox.pending.source === "github" ? `GitHub 更新 ${inbox.pending.version}` : `更新包 ${inbox.pending.version} 已验签（${inbox.pending.file_count} 个文件）。`}</p>
       {inbox.pending.state === "download_queued" && <p className="mt-2" role="status">等待后台下载：{inbox.pending.run_at ? new Date(inbox.pending.run_at).toLocaleString() : "立即"}。</p>}
       {inbox.pending.state === "downloading" && <p className="mt-2" role="status">正在下载，完成后才会验签。</p>}
+      {inbox.pending.state === "waiting_for_exam" && <p className="mt-2" role="status">当前在考试时段或有学生正在作答，更新已推迟。更新器将在下次运行时重新检查。</p>}
+      {inbox.pending.state === "waiting_for_database" && <p className="mt-2" role="status">无法核实考试状态，暂不更新。请检查更新器的数据库路径与读取权限。</p>}
       {inbox.pending.state === "waiting_for_drain" && <p className="mt-2" role="status">旧实例尚未安全排空，更新器将在稍后重查，不会强行停止现有请求。</p>}
       {inbox.pending.state === "download_failed" && <p className="mt-2" role="alert">下载未完成，任务已停止。可移除任务后手动上传更新包。</p>}
       {inbox.pending.state === "scheduled" && <p className="mt-2" role="status">已排队：{inbox.pending.run_at ? new Date(inbox.pending.run_at).toLocaleString() : "立即"}。等待独立更新服务。</p>}

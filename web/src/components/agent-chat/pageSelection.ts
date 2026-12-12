@@ -14,6 +14,10 @@ const semanticTarget = "button,a[href],input,select,textarea,summary,[role=butto
 const privateSelector = ".or-assistant-drawer,.or-g55-agent-panel,.or-assistant-edge-tab,.or-assistant-backdrop,.sr-only,.katex-mathml,[data-agent-private],script,style,template,noscript,iframe,option,[hidden],[inert],[aria-hidden=true]";
 const valueSelector = "input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]";
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+const mask = (value: string) => value
+  .replace(/(密码|访问密钥|令牌|学号|账号|姓名)\s*[：:]\s*[^\s，；、]+/gu, "$1：[已隐藏]")
+  .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[邮箱]")
+  .replace(/\b1[3-9]\d{9}\b/g, "[手机号]");
 
 export function getPageSelectionTarget(element: Element | null): Element | null {
   if (!element || element.closest(privateSelector) || element === document.documentElement || element === document.body) return null;
@@ -56,7 +60,7 @@ export function readVisibleText(root: Element, limit: number): string {
     visited++;
     const parent = node.parentElement;
     if (!parent || parent.closest(valueSelector)) continue;
-    const text = normalize(node.textContent ?? "");
+    const text = parent.closest("[data-agent-identity]") ? "[学生]" : mask(normalize(node.textContent ?? ""));
     if (!text) continue;
     const clip = view(parent);
     if (!clip || !range.getClientRects) continue;
@@ -83,7 +87,8 @@ export function readPageSelection(element: Element | null, activePage?: string |
   const text = readVisibleText(target, CONTROL_TEXT_LIMIT);
   const labels = (target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement)
     ? Array.from(target.labels ?? []).map((item) => readVisibleText(item, 100)).join(" ") : "";
-  const label = normalize(target.getAttribute("aria-label") || target.getAttribute("alt") || target.getAttribute("title") || labels || text || marked?.label || `<${target.localName}>`).slice(0, 100);
+  const label = target.closest("[data-agent-identity]") || target.querySelector("[data-agent-identity]") ? "[学生]" :
+    mask(normalize(target.getAttribute("aria-label") || target.getAttribute("alt") || target.getAttribute("title") || labels || text || marked?.label || `<${target.localName}>`)).slice(0, 100);
   return {
     label,
     context: {

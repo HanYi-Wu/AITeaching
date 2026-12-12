@@ -6,13 +6,15 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from solaire.web.frontend_release import read_frontend_release
 from solaire.web.backend_release import backend_slot
+from solaire.web.papers.exam_timing import _publication_datetime, attempt_deadline
 from .backend_slot_runner import slot_configuration
 from .backend_activation import rollback_backend
 from .backend_slots import BackendDraining, BackendSlots
@@ -69,6 +71,29 @@ def _status(pending: Path, package_id: str, state: str, **fields):
         finally:
             output.close()
             temporary.unlink(missing_ok=True)
+
+
+def _hold_reason(path: Path, now: datetime) -> str | None:
+    """Never switch on an unreadable DB. Unscheduled practice only blocks while in progress."""
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            for row in db.execute("""
+                    SELECT start_at, end_at FROM exam_publications WHERE status='published'
+                    AND start_at IS NOT NULL AND end_at IS NOT NULL"""):
+                start, end = _publication_datetime(row["start_at"]), _publication_datetime(row["end_at"])
+                if start and end and start <= now < end:
+                    return "waiting_for_exam"
+            for row in db.execute("""
+                    SELECT p.end_at, p.time_limit_minutes, a.started_at
+                    FROM student_attempts a JOIN exam_publications p ON p.id=a.publication_id
+                    WHERE a.status='in_progress' AND p.status IN ('published','paused')"""):
+                deadline = attempt_deadline(dict(row))
+                if not deadline or now < deadline:
+                    return "waiting_for_exam"
+    except (sqlite3.Error, OSError, ValueError):
+        return "waiting_for_database"
+    return None
 
 
 def run_due_preflight(inbox: Path, public_key: Path, installed_version: str, active_release: Path,
@@ -133,6 +158,14 @@ def run_due_preflight(inbox: Path, public_key: Path, installed_version: str, act
         if frontend and frontend[1:] == (package_id, receipt["version"]):
             _status(pending, package_id, "frontend_applied", backend_changed=False)
             return "frontend_applied"
+        def hold():
+            if not platform_db:
+                return "waiting_for_database" if frontend_store else None
+            return _hold_reason(platform_db, now or datetime.now(timezone.utc))
+
+        if reason := hold():
+            _status(pending, package_id, reason)
+            return reason
         backend_version = live_backend[2] if live_backend else installed_version
         base = max((backend_version, frontend[2]) if frontend else (backend_version,), key=lambda value: tuple(map(int, value.split("."))))
         kwargs = {"frontend_source": frontend[0], "active_backend_version": backend_version} if frontend else {}
@@ -157,6 +190,9 @@ def run_due_preflight(inbox: Path, public_key: Path, installed_version: str, act
                 backend_changed = any(path.startswith("src/") for path in changed)
                 frontend_changed = any(path.startswith("web/dist/") for path in changed)
                 database = rehearse_platform_migration(candidate, python, platform_db) if backend_changed and platform_db else {}
+                if reason := hold():
+                    _status(pending, package_id, reason)
+                    return reason
                 if frontend_store is not None and changed and not backend_changed:
                     activate_frontend(candidate, frontend[0] if frontend else active_release / "web" / "dist",
                                       frontend_store, package_id, manifest["version"], changed)
@@ -209,8 +245,8 @@ def main() -> None:
     options = vars(args)
     slot_store = options.pop("enable_compatible_backend_rollout")
     ports = [options.pop(name) for name in ("primary_port", "standby_port", "gateway_port")]
-    if slot_store and not args.platform_db:
-        parser.error("Backend activation requires --platform-db")
+    if (slot_store or args.frontend_store) and not args.platform_db:
+        parser.error("Activation requires --platform-db for the exam guard")
     print(run_due_preflight(**options, backend_slots=BackendSlots(slot_store, *ports) if slot_store else None), flush=True)
 
 

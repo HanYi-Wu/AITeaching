@@ -298,6 +298,7 @@ export type TeacherClassStudentRecord = {
 };
 
 export type TeacherStudentProfile = {
+  topics?: Array<{name: string; total: number; wrong: number}>;
   student: TeacherClassStudentRecord;
   class_id: string;
   summary: {
@@ -311,6 +312,7 @@ export type TeacherStudentProfile = {
     behavior_event_average_per_exam: number;
   };
   recent_exams: Array<{
+    recipient_scope?: "class" | "student";
     attempt_id: string;
     publication_id?: string | null;
     grading_completed_at?: string | null;

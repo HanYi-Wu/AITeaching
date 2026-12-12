@@ -353,8 +353,9 @@ def teacher_student_profile_query(
     if clean_date_from and clean_date_to and clean_date_from > clean_date_to:
         raise ValueError("开始日期不能晚于结束日期")
     date_clause = """
-      AND (? IS NULL OR date(COALESCE(sa.submitted_at, sa.started_at, ep.created_at)) >= date(?))
-      AND (? IS NULL OR date(COALESCE(sa.submitted_at, sa.started_at, ep.created_at)) <= date(?))
+      AND (ep.status <> 'revoked' OR sa.submitted_at IS NOT NULL OR sa.status IN ('submitted','completed'))
+      AND (? IS NULL OR date(COALESCE(sa.submitted_at, sa.started_at, ep.created_at), '+8 hours') >= date(?))
+      AND (? IS NULL OR date(COALESCE(sa.submitted_at, sa.started_at, ep.created_at), '+8 hours') <= date(?))
     """
     date_params = (clean_date_from, clean_date_from, clean_date_to, clean_date_to)
     if user.get("role") == "teacher":
@@ -364,7 +365,7 @@ def teacher_student_profile_query(
         attempt_rows = con.execute(
             f"""
             SELECT sa.id AS attempt_id, sa.status, sa.score, sa.max_score, sa.started_at,
-                   sa.submitted_at, sa.time_spent_seconds, ep.id AS publication_id,
+                   sa.submitted_at, sa.time_spent_seconds, ep.id AS publication_id, ep.recipient_scope,
                    ep.submission_mode, pr.id AS paper_id, pr.exam_id, pr.title, COALESCE(ep.subject, pr.subject) AS subject,
                    CASE WHEN ep.recipient_scope = 'class' AND ep.status IN ('published', 'closed')
                      AND sa.status = 'submitted' AND sa.grading_completed_at IS NOT NULL
@@ -416,6 +417,10 @@ def teacher_student_profile_query(
     }
     read_context = FrozenQuestionReadContext()
     weak_groups: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    published = {r["attempt_id"] for r in recent if r["grading_completed_at"] and
+                 (r["submitted_at"] or r["status"] in ("submitted", "completed"))}
+    topics = {}
+    total_correct = total_scored = 0
     versions_by_question: dict[tuple[str, str], dict[str, int]] = {}
     for row in weak_rows:
         paper_key = str(row["paper_id"])
@@ -466,6 +471,14 @@ def teacher_student_profile_query(
             },
         )
         group["attempt_count"] += 1
+        if attempt_id in published and row["is_correct"] is not None:
+            total_scored += 1
+            total_correct += int(row["is_correct"])
+            labels = (frozen or {}).get("tags") or [(frozen or {}).get("section_id") or "未标注"]
+            for tag in dict.fromkeys(str(t) for t in labels if t):
+                stats = topics.setdefault(tag, {"name": tag, "total": 0, "wrong": 0})
+                stats["total"] += 1
+                stats["wrong"] += int(row["is_correct"] == 0)
         if row["is_correct"] == 0:
             group["wrong_count"] += 1
         question_score = float(frozen.get("score_per_item") or 0.0) if frozen is not None else 0.0
@@ -524,16 +537,16 @@ def teacher_student_profile_query(
         for item in submitted
         if item.get("time_spent_seconds") is not None and question_counts.get(str(item.get("attempt_id")), 0) > 0
     ]
-    integrity_count = sum(int(item.get("integrity_event_count") or 0) for item in recent)
+    integrity_count = sum(int(item.get("integrity_event_count") or 0) for item in submitted)
     event_average = round(integrity_count / len(submitted), 1) if submitted else 0.0
     average_score_percent = round(sum(percentages) / len(percentages), 2) if percentages else None
     average_time_per_question = round(sum(per_question_times) / len(per_question_times), 1) if per_question_times else None
     radar = [
         {"id": "completion", "label": "完成率", "value": round(len(submitted) / len(recent) * 100, 2) if recent else 0},
         {"id": "score", "label": "得分率", "value": average_score_percent or 0},
-        {"id": "time_efficiency", "label": "每题用时效率", "value": max(0, round(100 - max(0, (average_time_per_question or 120) - 60) / 2, 2))},
-        {"id": "behavior", "label": "考试行为稳定度", "value": max(0, round(100 - event_average * 10, 2))},
-        {"id": "module_mastery", "label": "模块掌握度", "value": average_score_percent or 0},
+        {"id": "time_efficiency", "label": "已批改占提交比例", "value": round(len(percentages) / len(submitted) * 100, 1) if submitted else 0},
+        {"id": "behavior", "label": "无行为事件场次占比", "value": round(sum(not r.get("integrity_event_count") for r in submitted) * 100 / len(submitted), 1) if submitted else 0},
+        {"id": "module_mastery", "label": "已判定题目正确率", "value": round(100 * total_correct / total_scored, 1) if total_scored else 0},
     ]
     return {
         "student": student,
@@ -550,7 +563,7 @@ def teacher_student_profile_query(
         },
         "recent_exams": [
             {
-                **{k: v for k, v in item.items() if k != "answer_key_json"},
+                **{k: v for k, v in item.items() if k not in {"answer_key_json", "question_payload_json"}},
                 "score_percent": (
                     score_percent(item.get("score"), item.get("max_score"))
                     if item.get("grading_completed_at")
@@ -561,6 +574,7 @@ def teacher_student_profile_query(
             for item in recent[:20]
         ],
         "weak_questions": weak_questions,
+        "topics": sorted(topics.values(), key=lambda t: (-t["wrong"], -t["total"], t["name"])),
         "radar": radar,
         "date_range": {"from": clean_date_from, "to": clean_date_to},
     }

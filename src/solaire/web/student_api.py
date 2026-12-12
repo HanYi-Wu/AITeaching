@@ -210,7 +210,7 @@ def student_result_image(user: Annotated[dict[str, Any], Depends(current_platfor
         row = db.execute("""
             SELECT a.answer_payload FROM student_answers a JOIN student_attempts sa ON sa.id=a.attempt_id
             WHERE sa.student_id=? AND sa.id=? AND sa.grading_completed_at IS NOT NULL
-              AND sa.submitted_at IS NOT NULL AND a.question_id=?
+              AND (sa.submitted_at IS NOT NULL OR sa.status='submitted') AND a.question_id=?
         """, (student["id"], attempt_id, question_id)).fetchone()
     if not row or index < 0:
         raise HTTPException(404, "答题图不可用")

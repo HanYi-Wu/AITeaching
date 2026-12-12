@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import uuid
+import json
 from pathlib import Path
 from typing import Any
 
@@ -245,12 +246,66 @@ def list_folder_items(root: Path, user: dict[str, Any], scope: str) -> dict[str,
     return {str(row["item_id"]): str(row["folder_id"]) for row in rows}
 
 
-def assign_folder_item(root: Path, user: dict[str, Any], *, scope: str, item_id: str, folder_id: str | None) -> None:
+def _remember(db, owner, scope, item_id, kind, before, after):
+    if before != after:
+        db.execute("INSERT OR REPLACE INTO agent_organizer_undo VALUES (?,?,?,?,?,?,?,?)",
+                   (owner, uuid.uuid4().hex, scope, item_id, kind, json.dumps(before), json.dumps(after), utc_now()))
+
+
+def _read_link(db, owner, scope, item_id, kind):
+    if kind == "tags":
+        return [r[0] for r in db.execute("""SELECT l.tag_id FROM content_tag_links l
+            JOIN content_tags t ON t.id=l.tag_id WHERE t.owner_teacher_id=? AND l.scope=? AND l.item_id=?
+            ORDER BY l.tag_id""", (owner, scope, item_id))]
+    row = db.execute("SELECT folder_id FROM content_folder_items WHERE owner_teacher_id=? AND scope=? AND item_id=?",
+                     (owner, scope, item_id)).fetchone()
+    return row[0] if row else None
+
+
+def last_agent_change(root, user, token=None):
+    owner = _owner(user)
+    with closing(connect(root)) as db, db:
+        if token is not None:
+            db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT * FROM agent_organizer_undo WHERE owner_id=?
+            AND datetime(created_at)>datetime('now','-30 minutes')""", (owner,)).fetchone()
+        if not row or (token is not None and row["token"] != token):
+            raise ValueError("暂无可撤销的智能体整理操作，或记录已过期。")
+        scope, item_id, kind = row["scope"], row["item_id"], row["change_kind"]
+        if token is None:
+            return {"token": row["token"], "item": item_id, "scope": scope, "kind": kind}
+        if _read_link(db, owner, scope, item_id, kind) != json.loads(row["new_json"]):
+            raise ValueError("内容已经改变，无法安全撤销。")
+        old = json.loads(row["old_json"])
+        if kind == "tags":
+            if scope == "paper" and not db.execute("SELECT 1 FROM paper_records WHERE owner_teacher_id=? AND id=?", (owner, item_id)).fetchone():
+                raise ValueError("试卷归属已变化")
+            db.execute("""DELETE FROM content_tag_links WHERE scope=? AND item_id=? AND
+                tag_id IN (SELECT id FROM content_tags WHERE owner_teacher_id=?)""", (scope, item_id, owner))
+            for tag in old:
+                if not db.execute("SELECT 1 FROM content_tags WHERE owner_teacher_id=? AND id=?", (owner, tag)).fetchone():
+                    raise ValueError("原标签已不可用")
+                db.execute("INSERT INTO content_tag_links VALUES (?,?,?)", (tag, scope, item_id))
+        else:
+            if old:
+                _folder(db, old, owner, scope)
+            db.execute("DELETE FROM content_folder_items WHERE owner_teacher_id=? AND scope=? AND item_id=?", (owner, scope, item_id))
+            if old:
+                db.execute("INSERT INTO content_folder_items(owner_teacher_id,scope,item_id,folder_id) VALUES (?,?,?,?)",
+                           (owner, scope, item_id, old))
+        db.execute("DELETE FROM agent_organizer_undo WHERE owner_id=?", (owner,))
+        return {"ok": True}
+
+
+def assign_folder_item(root: Path, user: dict[str, Any], *, scope: str, item_id: str, folder_id: str | None, agent=False) -> None:
     owner = _owner(user)
     if scope not in {"template", "compose"} or not item_id.strip():
         raise ValueError("内容标识无效")
     init_platform_db(root)
     with closing(connect(root)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if agent:
+            _remember(con, owner, scope, item_id, "folder", _read_link(con, owner, scope, item_id, "folder"), folder_id)
         if folder_id:
             _folder(con, folder_id, owner, scope)
             con.execute(
@@ -290,13 +345,16 @@ def save_tag(root: Path, user: dict[str, Any], *, name: str, color: str, tag_id:
     return row_to_dict(row) or {}
 
 
-def set_item_tags(root: Path, user: dict[str, Any], *, scope: str, item_id: str, tag_ids: list[str]) -> list[str]:
+def set_item_tags(root: Path, user: dict[str, Any], *, scope: str, item_id: str, tag_ids: list[str], agent=False) -> list[str]:
     owner = _owner(user)
     if scope not in TAG_SCOPES or not item_id.strip() or len(tag_ids) > 20:
         raise ValueError("标签目标无效或标签过多")
     init_platform_db(root)
     unique_ids = list(dict.fromkeys(tag_ids))
     with closing(connect(root)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if agent:
+            _remember(con, owner, scope, item_id, "tags", _read_link(con, owner, scope, item_id, "tags"), sorted(unique_ids))
         if scope == "paper":
             paper = con.execute("SELECT owner_teacher_id FROM paper_records WHERE id=?", (item_id,)).fetchone()
             if not paper or paper["owner_teacher_id"] != owner:

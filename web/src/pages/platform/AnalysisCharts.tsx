@@ -553,8 +553,8 @@ function StudentRows({ analysis, compact }: { analysis: PlatformPaperAnalysis; c
             return (
               <tr key={`${student.publication_id ?? ""}:${student.student_id}`}>
                 <td>
-                  <div className="font-semibold text-[var(--or-text)]">{student.display_name}</div>
-                  <div className="text-xs text-[var(--or-muted)] font-mono">{student.student_no || student.account_username || "-"}</div>
+                  <div data-agent-identity="" className="font-semibold text-[var(--or-text)]">{student.display_name}</div>
+                  <div data-agent-identity="" className="text-xs text-[var(--or-muted)] font-mono">{student.student_no || student.account_username || "-"}</div>
                 </td>
                 <td className="text-[var(--or-muted)]">{(student.class_names ?? []).join("、") || "-"}</td>
                 <td className="text-right">

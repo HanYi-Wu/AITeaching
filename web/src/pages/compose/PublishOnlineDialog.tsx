@@ -341,8 +341,8 @@ export function PublishOnlineDialog({
                       }}
                       className="h-4 w-4 shrink-0 text-[var(--or-on-container)] focus:ring-[var(--or-focus)]"
                     />
-                    <span className="font-medium text-[var(--or-text)]">{student.display_name}</span>
-                    <span className="text-xs text-[var(--or-muted)]">· {student.student_no}</span>
+                    <span data-agent-identity="" className="font-medium text-[var(--or-text)]">{student.display_name}</span>
+                    <span data-agent-identity="" className="text-xs text-[var(--or-muted)]">· {student.student_no}</span>
                   </label>
                 ))}
             </div>

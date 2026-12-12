@@ -844,6 +844,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
                       <>
                         <StudentAnalysisVisual result={result} />
                         <DeferredMount
+                          disabled={!!result.summary_only}
                           fallback={(
                             <div
                               className="mt-4 min-h-20 rounded-2xl border border-dashed border-[var(--or-outline)] bg-[color-mix(in_srgb,var(--or-page)_45%,transparent)] px-4 py-3 text-xs text-[var(--or-muted)]"

@@ -25,6 +25,7 @@ import {
 } from "../api/client";
 import { useAgentContext } from "../contexts/AgentContext";
 import { confirmDialog } from "../lib/confirmDialog";
+import { localTask, workflowMessage } from "./agent-chat/teachingWorkflow";
 import i18n from "../i18n/i18n";
 import {
   AGENT_UPLOAD_ACCEPT,
@@ -276,8 +277,9 @@ export function AgentChatPanel({
   }
 
   const send = useCallback((draft: string): boolean => {
-    if (!assistantEnabled) return false;
     const typedInput = draft.trim();
+    const local = !selection && !pendingFiles.length && localTask(typedInput);
+    if (!local && !assistantEnabled) return false;
     const filesToUpload = [...pendingFiles];
     const msgText = agentSendMessage(typedInput, filesToUpload.length, t("fileOnlyPrompt"));
     const gate = sendGateRef.current;
@@ -291,6 +293,11 @@ export function AgentChatPanel({
 
     void (async () => {
       try {
+        if (local) {
+          const reply = await local();
+          if (isCurrent()) setLines(prev => [...prev, {kind: "user", text: msgText}, {kind: "system", text: reply}]);
+          return;
+        }
         const sid = await ensureSession();
         if (!isCurrent()) return;
         const attachments: FileAttachment[] = [];
@@ -335,7 +342,7 @@ export function AgentChatPanel({
         if (selection) setSelection((current) => current === selection ? null : current);
         await runStream({
           session_id: sid,
-          message: msgText,
+          message: workflowMessage(msgText),
           mode: "execute",
           ...(selection ? { page_context: selection.context } : {}),
           ...(attachments.length > 0 ? { file_attachments: attachments } : {}),
@@ -600,9 +607,9 @@ export function AgentChatPanel({
 
           <AgentChatComposer
             busy={busy}
-            disabled={!assistantEnabled}
+            disabled={false}
             hasAttachments={pendingFiles.length > 0}
-            inputPlaceholder={assistantEnabled ? t("inputPh") : t("disabledInputPh")}
+            inputPlaceholder={assistantEnabled ? t("inputPh") + " · /帮助" : "本地指令仍可用，输入 /帮助"}
             sendLabel={sendLabel}
             stopLabel={t("stop")}
             draftPreset={composerPreset}

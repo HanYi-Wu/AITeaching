@@ -53,13 +53,53 @@ def monitor(root, user, publication_id):
     return {"items": items, "checked_at": now.isoformat()}
 
 
+def compare_versions(root, user, paper_id, before, after):
+    if user.get("role") != "teacher":
+        raise PermissionError("仅任课教师可查看")
+    if before == after:
+        raise ValueError("请选择不同的发布批次")
+    with closing(connect(root)) as db:
+        def snapshot(publication_id):
+            rows = db.execute("""
+                SELECT DISTINCT sa.question_payload_json,sa.answer_key_json FROM student_attempts sa
+                JOIN exam_publications ep ON ep.id=sa.publication_id JOIN paper_records pr ON pr.id=ep.paper_id
+                WHERE ep.id=? AND ep.paper_id=? AND ep.teacher_id=? AND pr.owner_teacher_id=? LIMIT 2
+            """, (publication_id, paper_id, user["id"], user["id"])).fetchall()
+            if not rows:
+                raise PermissionError("没有可用的试卷快照")
+            if len(rows) != 1:
+                raise ValueError("该批次包含多种个性化试卷，不能当作统一卷比较。")
+            try:
+                questions = json.loads(rows[0][0])
+                answers = json.loads(rows[0][1] or "{}")
+                return {q["question_id"]: {**q, "key": answers.get(q["question_id"]), "position": i}
+                        for i, q in enumerate(questions)}
+            except (AttributeError, ValueError, KeyError, TypeError) as exc:
+                raise ValueError("历史试卷快照不完整") from exc
+
+        old, new = snapshot(before), snapshot(after)
+    changes = []
+    for key in dict.fromkeys([*old, *new]):
+        a, b = old.get(key), new.get(key)
+        if a == b:
+            continue
+        fields = []
+        if a and b:
+            fields = [label for field, label in (("key","答案"), ("content","题干"), ("options","选项"),
+                      ("score_per_item","分值"), ("position","题序"), ("analysis","解析"), ("section_id","小节"))
+                      if a.get(field) != b.get(field)]
+        changes.append({"question_id": key, "change": "新增" if not a else "移除" if not b else "、".join(fields) or "其他内容",
+                        "old": (a or {}).get("score_per_item"), "new": (b or {}).get("score_per_item")})
+    return {"before": len(old), "after": len(new), "changes": changes}
+
+
 _WRONG = """
     FROM student_attempts sa JOIN student_answers a ON a.attempt_id=sa.id
     JOIN exam_publications ep ON ep.id=sa.publication_id
     JOIN paper_records pr ON ep.paper_id=pr.id
     LEFT JOIN student_revision r ON r.answer_id=a.id
-    WHERE sa.student_id=? AND sa.grading_completed_at IS NOT NULL AND sa.submitted_at IS NOT NULL
-      AND a.is_correct=0 AND ep.status!='revoked'
+    WHERE sa.student_id=? AND sa.grading_completed_at IS NOT NULL AND (sa.submitted_at IS NOT NULL OR sa.status='submitted')
+      AND a.is_correct=0
 """
 
 

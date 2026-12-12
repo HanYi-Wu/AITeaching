@@ -3,6 +3,7 @@ import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "
 import type { PaperPublicationRecord } from "../../../platform/auth";
 import { publicationWindowLabel } from "./paperHelpers";
 import { LiveMonitor } from "./LiveMonitor";
+import { buildQuery, platformRequest } from "../../../platform/platformRequest";
 import { G51Pill, G51EmptyState, G51Panel } from "../../../ui-redesign/g51/PaperUiComponents";
 
 type Props = {
@@ -71,7 +72,7 @@ const PublicationCard = memo(function PublicationCard({
       <div className="mt-3 grid gap-2 text-xs sm:text-[13px] text-[var(--or-muted)] sm:grid-cols-2">
         <div className="break-all">
           {publication.recipient_scope === "student" ? "指定学生" : "班级"}：
-          {((publication.recipient_scope === "student" ? publication.student_names : publication.class_names) ?? []).join("、") || "-"}
+          <span data-agent-identity={publication.recipient_scope === "student" ? "" : undefined}>{((publication.recipient_scope === "student" ? publication.student_names : publication.class_names) ?? []).join("、") || "-"}</span>
         </div>
         <div>
           提交进度：<span>{publication.submitted_count ?? 0}/{publication.attempt_count ?? 0}</span>
@@ -171,6 +172,34 @@ function PublicationRecords({ publications, clock, busy, onTogglePause, onRevoke
   );
 }
 
+type Changes = {before: number; after: number; changes: {question_id: string; change: string; old: number|null; new:number|null}[]};
+function VersionCompare({records}: {records: PaperPublicationRecord[]}) {
+  const [changes, setChanges] = useState<Changes>();
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  return <details className="mb-3 rounded-lg border p-3 text-sm">
+    <summary className="cursor-pointer font-medium">对比发布版本</summary>
+    <form className="mt-2 grid gap-2" onChange={() => { setMessage(""); setChanges(undefined); }} onSubmit={async event => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      setPending(true); setChanges(undefined); setMessage("");
+      try {
+        setChanges(await platformRequest<Changes>("/api/teacher/paper-comparison" +
+          buildQuery({paper_id: records[0].paper_id, before:String(values.get("before")), after:String(values.get("after"))})));
+      } catch (e) { setMessage(e instanceof Error ? e.message : "无法对比"); }
+      finally { setPending(false); }
+    }}>
+      {["before", "after"].map((name,i) => <select key={name} disabled={pending} name={name} aria-label={i ? "新版" : "旧版"} defaultValue={records[1-i].id} className="or-g51-select w-full">
+        {records.map((r,j) => <option key={r.id} value={r.id}>{j+1}. {r.title} · {r.created_at ? new Date(r.created_at).toLocaleString() : r.id}</option>)}
+      </select>)}
+      <button disabled={pending} className="or-g51-btn or-g51-btn-outline">{pending ? "对比中…" : "比较题目与分值"}</button>
+    </form>
+    {message && <p role="alert">{message}</p>}
+    {changes && <div className="mt-2 max-h-60 overflow-auto text-xs"><p>{changes.before} 题 → {changes.after} 题 · {changes.changes.length} 处变化</p>
+      {changes.changes.map(c => <p className="break-all border-t py-2" key={c.question_id}>{c.question_id} · {c.change} · {c.old ?? "—"} → {c.new ?? "—"} 分</p>)}</div>}
+  </details>;
+}
+
 export function PaperPublishingSidebar({
   publishPanel,
   showPublishPanel = true,
@@ -191,6 +220,7 @@ export function PaperPublishingSidebar({
 
       {showRecords ? (
         <G51Panel title="发布记录" icon={<History className="h-5 w-5 text-[var(--or-on-container)]" />}>
+          {publications.length > 1 && <VersionCompare key={publications.map(p => p.id).join(":")} records={publications} />}
           <PublicationRecords publications={publications} clock={clock} busy={busy} onTogglePause={onTogglePause} onRevoke={onRevoke} />
         </G51Panel>
       ) : null}

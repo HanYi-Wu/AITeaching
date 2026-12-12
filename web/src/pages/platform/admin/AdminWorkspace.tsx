@@ -24,6 +24,7 @@ import { GettingStartedChecklist } from "../GettingStartedChecklist";
 import "../../../ui-redesign/g53/g53.css";
 import { Select as AppSelect } from "../../../components/ui/select";
 import { ReleaseDiscoveryPanel } from "./ReleaseDiscoveryPanel";
+import { OperationsPanel } from "./OperationsPanel";
 
 const ExtensionsPanel = lazy(() => import("../../../components/ExtensionsPanel").then((module) => ({ default: module.ExtensionsPanel })));
 const AgentModelSettingsForm = lazy(() => import("../../../components/settings/AgentModelSettingsForm").then((module) => ({ default: module.AgentModelSettingsForm })));
@@ -866,7 +867,7 @@ export function AdminWorkspace({ user, onLogout, onError, onProfileUpdated }: Pr
             </div>
           ) : null}
 
-          {activeSection === "extensions" ? <ReleaseDiscoveryPanel /> : null}
+          {activeSection === "extensions" ? <><ReleaseDiscoveryPanel /><OperationsPanel /></> : null}
           {activeSection === "extensions" ? (
             <div className="mx-auto w-full max-w-6xl">
               <section className="or-g53-card p-4 sm:p-6">

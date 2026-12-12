@@ -10,7 +10,7 @@ from typing import Any
 
 from solaire.web import recent_projects
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 CLASS_MEMBERSHIP_VIEW_SQL = """
 CREATE VIEW IF NOT EXISTS attempt_class_memberships AS
@@ -150,6 +150,12 @@ CREATE TABLE IF NOT EXISTS content_tag_links (
   PRIMARY KEY(tag_id, scope, item_id)
 );
 CREATE INDEX IF NOT EXISTS idx_content_tag_links_item ON content_tag_links(scope, item_id);
+
+CREATE TABLE IF NOT EXISTS agent_organizer_undo (
+  owner_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL, scope TEXT NOT NULL, item_id TEXT NOT NULL, change_kind TEXT NOT NULL,
+  old_json TEXT NOT NULL, new_json TEXT NOT NULL, created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS paper_records (
   id TEXT PRIMARY KEY,

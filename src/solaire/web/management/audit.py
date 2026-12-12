@@ -41,6 +41,7 @@ class AuditAction:
 # deliberate, reviewed entry; ordinary reads and authentication are absent.
 _ACTION_ROWS = (
     ("admin.update.upload", "上传系统更新包", "POST", "/admin/system/update-package", "system_update", None, None),
+    ("admin.backup", "数据库备份或恢复演练", "POST", "/admin/system/backup", "system_backup", None, None),
     ("admin.update.schedule", "预约系统更新", "POST", "/admin/system/update-package/schedule", "system_update", None, None),
     ("admin.update.github", "预约 GitHub 更新", "POST", "/admin/system/update-package/github", "system_update", None, None),
     ("admin.update.package.discard", "结束更新任务并清理暂存包", "DELETE", "/admin/system/update-package/{package_id}", "system_update", "package_id", None),

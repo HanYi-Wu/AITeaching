@@ -22,3 +22,100 @@ jobs:
             --title "OriginReach $GITHUB_REF_NAME" \
             --notes-file "docs/release-${GITHUB_REF_NAME#v}.md" \
             --verify-tag
+
+  build-update:
+    if: vars.ORIGINREACH_SIGNED_UPDATES == '1'
+    needs: release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.base.outputs.tag }}
+      base_sha: ${{ steps.base.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: candidate
+      - name: Select previous stable ancestor
+        id: base
+        working-directory: candidate
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tags=$(git tag --merged HEAD --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$')
+          [[ "$(sed -n '1p' <<<"$tags")" = "$GITHUB_REF_NAME" ]]
+          base=$(sed -n '2p' <<<"$tags")
+          test -n "$base"
+          echo "tag=$base" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse "refs/tags/$base^{commit}")" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+      - name: Build clean release trees without signing credentials
+        env:
+          BASE_TAG: ${{ steps.base.outputs.tag }}
+        run: |
+          for tree in base candidate; do
+            tag="$GITHUB_REF_NAME"
+            if [ "$tree" = base ]; then tag="$BASE_TAG"; fi
+            test "$(node -p "require('./$tree/web/package.json').version")" = "${tag#v}"
+            npm --prefix "$tree/web" ci
+            npm --prefix "$tree/web" run build
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-web-trees
+          path: |
+            base/web/dist/
+            candidate/web/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-update:
+    needs: build-update
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-update.outputs.base_sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-web-trees
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sign and locally verify delta
+        working-directory: candidate
+        env:
+          SIGNING_KEY: ${{ secrets.ORIGINREACH_UPDATE_ED25519_PEM }}
+          BASE_TAG: ${{ needs.build-update.outputs.base }}
+          PYTHONPATH: src
+        run: |
+          umask 077
+          test -n "$SIGNING_KEY"
+          key=$(mktemp "$RUNNER_TEMP/or-key-XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          unset SIGNING_KEY
+          python -m tools.release_verify.build_update_zip --base ../base --candidate . \
+            --base-version "${BASE_TAG#v}" --version "${GITHUB_REF_NAME#v}" \
+            --private-key "$key" --output "$RUNNER_TEMP"
+      - name: Attach verified ZIP without overwriting an existing asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/OriginReach-update-$GITHUB_REF_NAME.zip" --repo "$GITHUB_REPOSITORY"
