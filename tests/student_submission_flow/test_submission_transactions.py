@@ -39,6 +39,30 @@ def _answer_rows(attempt_id: str):
         ]
 
 
+def test_private_review_and_live_attendance(web_client, opened_student_attempt):
+    from tests.test_platform_student_api import _teacher_headers
+    from solaire.web.papers.classroom import monitor
+    student, attempt_id, publication, _ = opened_student_attempt
+    teacher = _teacher_headers(web_client)
+    live = f"/api/teacher/publications/{publication}/monitor"
+    base = f"/api/student/attempts/{attempt_id}"
+    assert web_client.post(base + "/heartbeat", headers=student).status_code == 200
+    assert web_client.get(live, headers=student).status_code == 403
+    with pytest.raises(PermissionError):
+        monitor(default_platform_root(), {"role": "teacher", "id": "other"}, publication)
+    assert web_client.get(live, headers=teacher).json()["items"][0]["seen_at"]
+    book = "/api/student/mistakes"
+    assert not web_client.get(book, headers=student).json()["items"]
+    web_client.post(base + "/submit", headers=student, json={"answers":[]}).raise_for_status()
+    assert web_client.get(live, headers=teacher).json()["items"][0]["status"] == "submitted"
+    items = web_client.get(book, headers=student).json()["items"]
+    assert len(items) == 2
+    endpoint = book + "/" + items[0]["id"] + "?understood=true"
+    assert web_client.post(endpoint, headers=student).json()["stage"] == 1
+    assert web_client.post(endpoint, headers=student).json()["stage"] == 1
+    assert web_client.post(book + "/unknown?understood=true", headers=student).status_code == 403
+
+
 def test_images_only_in_authorized_review(web_client, opened_student_attempt):
     from io import BytesIO
     import base64

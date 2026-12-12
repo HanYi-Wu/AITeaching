@@ -10,7 +10,7 @@ from typing import Any
 
 from solaire.web import recent_projects
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 CLASS_MEMBERSHIP_VIEW_SQL = """
 CREATE VIEW IF NOT EXISTS attempt_class_memberships AS
@@ -221,6 +221,11 @@ CREATE TABLE IF NOT EXISTS student_attempts (
 );
 CREATE INDEX IF NOT EXISTS idx_student_attempts_publication_state
   ON student_attempts(publication_id, status, submitted_at, grading_completed_at);
+CREATE INDEX IF NOT EXISTS idx_student_attempts_learner ON student_attempts(student_id, submitted_at);
+CREATE TABLE IF NOT EXISTS exam_presence (
+  attempt_id TEXT PRIMARY KEY REFERENCES student_attempts(id) ON DELETE CASCADE,
+  seen_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS student_answers (
   id TEXT PRIMARY KEY,
@@ -240,6 +245,11 @@ CREATE TABLE IF NOT EXISTS student_answers (
   UNIQUE(attempt_id, question_id)
 );
 
+CREATE TABLE IF NOT EXISTS student_revision (
+  answer_id TEXT PRIMARY KEY REFERENCES student_answers(id) ON DELETE CASCADE,
+  stage INTEGER NOT NULL,
+  due_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS attempt_class_snapshots (
   attempt_id TEXT NOT NULL REFERENCES student_attempts(id) ON DELETE CASCADE,
   class_id TEXT NOT NULL,

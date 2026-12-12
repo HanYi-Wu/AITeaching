@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   CheckCircle2,
@@ -41,7 +41,8 @@ type Props = {
   onLogout: () => void;
 };
 
-type StudentView = "home" | "papers" | "results" | "account" | "exam";
+const MistakeBook = lazy(() => import("./MistakeBook").then(m => ({default: m.MistakeBook})));
+type StudentView = "home" | "papers" | "results" | "account" | "exam" | "mistakes";
 
 function statusLabel(status: string): string {
   if (status === "submitted" || status === "completed") return "已提交";
@@ -467,7 +468,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
       <div className="space-y-5">
         <nav
           ref={studentNavigationRef}
-          className="or-g54-student-nav relative isolate grid grid-cols-4 gap-2 rounded-2xl border border-[color-mix(in_srgb,var(--or-outline)_90%,transparent)] bg-[color-mix(in_srgb,var(--or-block)_70%,transparent)] p-2 shadow-sm"
+          className="or-g54-student-nav relative isolate grid grid-cols-5 gap-1 rounded-2xl border bg-or-block p-1 shadow-sm"
         >
           <SelectionIndicator
             rootRef={studentNavigationRef}
@@ -498,6 +499,8 @@ export function StudentWorkspace({ user, onLogout }: Props) {
             label="成绩"
             onClick={() => setActiveView("results")}
           />
+          <StudentNavButton testId="student-page-mistakes" selected={activeView === "mistakes"} disabled={mustChangePassword}
+            icon={<CheckCircle2 className="h-4 w-4" />} label="错题本" onClick={() => setActiveView("mistakes")} />
           <StudentNavButton
             testId="student-page-account"
             selected={activeView === "account"}
@@ -506,6 +509,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
             onClick={() => setActiveView("account")}
           />
         </nav>
+        {activeView === "mistakes" && !mustChangePassword && <Suspense fallback={<p>加载中…</p>}><MistakeBook key={user.id} /></Suspense>}
 
         {message ? (
           <div className="rounded-xl border border-[var(--or-outline)] bg-[var(--or-card)] px-4 py-3 text-sm text-[var(--or-text)] shadow-sm">

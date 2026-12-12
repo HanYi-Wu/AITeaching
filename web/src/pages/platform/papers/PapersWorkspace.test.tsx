@@ -513,6 +513,26 @@ describe("PapersWorkspace", () => {
     expect(screen.getByText("已发布到该班")).toBeInTheDocument();
   });
 
+  it("advances after saving a pinned question only within the same publication", async () => {
+    mocks.listPlatformPapers.mockResolvedValue({ papers: [{ ...offlinePaper, delivery_mode: "online" }] });
+    const submissions = ["First","Other","Next"].map((student_name,i) => ({
+      student_name, attempt_id: "attempt" + i, publication_id: i === 1 ? "other" : "one", status: "submitted",
+      answers: [{question_id:"math/q1", score_per_item:5, score:null, grading_status:"pending"},
+        {question_id:"math/q2", score_per_item:5, score:null, grading_status:"pending"}],
+    }));
+    mocks.listPaperSubmissions.mockResolvedValue({submissions});
+    mocks.gradePaperAnswer.mockResolvedValue({answer:{question_id:"math/q1", score:3, grading_status:"reviewed"}});
+    render(<PapersWorkspace />);
+    await screen.findAllByText("Midterm");
+    await userEvent.click(screen.getByTestId("paper-tab-grading"));
+    await screen.findByTestId("paper-grade-math/q2");
+    await userEvent.selectOptions(screen.getByLabelText("批改方式"), "math/q1");
+    expect(screen.queryByTestId("paper-grade-math/q2")).toBeNull();
+    await userEvent.type(screen.getByTestId("paper-grade-math/q1"), "3{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(mocks.gradePaperAnswer).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("paper-ai-grade-attempt2")).toBeInTheDocument();
+  });
+
   it("lets a teacher review image submissions on a separate grading page", async () => {
     mocks.listPlatformPapers.mockResolvedValue({ papers: [{ ...offlinePaper, delivery_mode: "online" }] });
     mocks.listPaperSubmissions.mockResolvedValue({

@@ -2,6 +2,7 @@ import { History, PauseCircle, PlayCircle, Trash2, Wifi } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { PaperPublicationRecord } from "../../../platform/auth";
 import { publicationWindowLabel } from "./paperHelpers";
+import { LiveMonitor } from "./LiveMonitor";
 import { G51Pill, G51EmptyState, G51Panel } from "../../../ui-redesign/g51/PaperUiComponents";
 
 type Props = {
@@ -56,6 +57,7 @@ const PublicationCard = memo(function PublicationCard({
   onTogglePause: (publication: PaperPublicationRecord) => void;
   onRevoke: (publication: PaperPublicationRecord) => void;
 }) {
+  const [monitor, setMonitor] = useState(false);
   return (
     <article
       className="or-g51-static-card rounded-xl border border-[var(--or-outline)] bg-[color-mix(in_srgb,var(--or-page)_50%,transparent)] p-4 transition"
@@ -81,6 +83,8 @@ const PublicationCard = memo(function PublicationCard({
         </div>
       </div>
       <div className="mt-3.5 flex flex-wrap gap-2 border-t border-[color-mix(in_srgb,var(--or-outline)_70%,transparent)] pt-3">
+        {publication.status !== "revoked" && <button className="or-g51-btn or-g51-btn-outline text-xs" type="button" aria-expanded={monitor}
+          onClick={() => setMonitor(!monitor)}>{monitor ? "收起考情" : "实时考情"}</button>}
         <button
           type="button"
           aria-label={publication.status === "paused" ? "恢复收取提交" : "暂停收取提交"}
@@ -102,6 +106,7 @@ const PublicationCard = memo(function PublicationCard({
           取消发布
         </button>
       </div>
+      {monitor && publication.status !== "revoked" && <LiveMonitor key={publication.id} publication={publication.id} />}
     </article>
   );
 });

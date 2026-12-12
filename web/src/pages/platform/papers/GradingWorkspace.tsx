@@ -15,6 +15,10 @@ type Props = {
   onReload: () => void;
   onSelectSubmission: (attemptId: string) => void;
   children: ReactNode;
+  question: string;
+  onQuestion: (id: string) => void;
+  position: number;
+  onStep: (direction: number) => void;
 };
 
 export function GradingWorkspace({
@@ -26,6 +30,7 @@ export function GradingWorkspace({
   onBatch,
   onReload,
   onSelectSubmission,
+  question, onQuestion, position, onStep,
   children,
 }: Props) {
   return (
@@ -38,14 +43,14 @@ export function GradingWorkspace({
             <h3 className="text-lg font-semibold text-[var(--or-text)]">线上提交批改</h3>
           </div>
           <p className="mt-1 text-sm text-[var(--or-muted)]">
-            图片及手写提交审核通道；最终得分以教师保存为准。
+            {question ? "仅显示本批次含该题的答卷，保存后自动切换下一位。发布成绩仍针对整份答卷。" : "选择一道题可连续批改同批次的学生。"}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <button
             type="button"
             data-testid="paper-ai-grade-batch"
-            disabled={batchBusy || submissions.length === 0}
+            disabled={batchBusy || !!question || submissions.length === 0}
             onClick={onBatch}
             className="or-g51-btn flex-1 sm:flex-initial text-sm font-semibold text-violet-700 bg-violet-50 border border-violet-200 hover:bg-violet-100 disabled:opacity-50"
           >
@@ -76,9 +81,27 @@ export function GradingWorkspace({
       ) : null}
 
       {/* Student Submission Selector */}
-      <div className="space-y-4">
+      <div className="space-y-4" onKeyDown={event => {
+        if (!event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          onStep(event.key === "ArrowDown" ? 1 : -1);
+        }
+      }}>
         {submissions.length > 0 ? (
           <div className="rounded-xl border border-[var(--or-outline)] bg-[color-mix(in_srgb,var(--or-page)_60%,transparent)] p-3.5 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <select value={question} aria-label="批改方式" className="or-g51-select min-w-0 flex-1" onChange={e => onQuestion(e.target.value)}>
+                <option value="">按学生 · 整份答卷</option>
+                {selectedSubmission?.answers.map((a, i) => <option value={a.question_id} key={a.question_id}>
+                  按题 · {a.header || "第 " + (i+1) + " 题"} {a.content?.slice(0,22)}
+                </option>)}
+              </select>
+              <button className="or-g51-btn or-g51-btn-outline" disabled={position <= 0} onClick={() => onStep(-1)}>上一位</button>
+              <span>{position+1} / {submissions.length}</span>
+              <button className="or-g51-btn or-g51-btn-outline" disabled={position+1 >= submissions.length} onClick={() => onStep(1)}>下一位</button>
+            </div>
+            <p className="text-xs text-or-muted">Ctrl + Enter 保存本题 · Alt + ↑ / ↓ 切换学生</p>
             <label className="block text-sm font-semibold text-[var(--or-text)]">
               选择学生答卷
             </label>

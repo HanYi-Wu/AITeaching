@@ -121,12 +121,19 @@ export default function GradingQuestionCard({
       ) : null}
 
       {/* Score & Feedback Controls */}
-      <div className="grid gap-2.5 sm:grid-cols-[130px_minmax(0,1fr)_auto] pt-1">
+      <div className="grid gap-2.5 sm:grid-cols-[130px_minmax(0,1fr)_auto] pt-1" onKeyDown={event => {
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          if (!saving && !event.repeat) void onSave();
+        }
+      }}>
         <input
           data-testid={`paper-grade-${answer.question_id}`}
           className="or-g51-input text-base font-semibold w-full"
           value={scoreValue}
           placeholder="分数"
+          aria-label="本题分数"
+          inputMode="decimal"
           onChange={(event) => onScoreChange(event.target.value)}
         />
         <input

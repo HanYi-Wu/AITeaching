@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from solaire.web import state
+from solaire.web.papers import classroom
 from solaire.web.auth_api import current_platform_user, require_platform_root
 from solaire.web.project_layout import ensure_project_layout
 from solaire.web.student_service import (
@@ -24,6 +25,22 @@ from solaire.web.student_service import (
 )
 
 router = APIRouter()
+
+
+@router.post("/student/attempts/{attempt_id}/heartbeat")
+def heartbeat(attempt_id: str, user: Annotated[dict, Depends(current_platform_user)]):
+    classroom.heartbeat(require_platform_root(), user, attempt_id)
+    return {"ok": True}
+
+
+@router.get("/student/mistakes")
+def wrong_book(user: Annotated[dict, Depends(current_platform_user)]):
+    return {"items": classroom.mistakes(require_platform_root(), user)}
+
+
+@router.post("/student/mistakes/{answer_id}")
+def revise(answer_id: str, understood: bool, user: Annotated[dict, Depends(current_platform_user)]):
+    return classroom.revise(require_platform_root(), user, answer_id, understood)
 
 
 class StudentAnswerIn(BaseModel):

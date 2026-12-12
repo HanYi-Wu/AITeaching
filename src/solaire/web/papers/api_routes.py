@@ -27,6 +27,7 @@ from solaire.web.papers.api_support import OFFLINE_SCAN_EXTENSIONS, OFFLINE_SCAN
 from solaire.web.content_organizer import assign_content_items
 from solaire.web.papers.api_models import FolderItemsMoveBody
 from solaire.web.papers.teacher_workbench import teacher_workbench
+from solaire.web.papers.classroom import monitor
 
 # Bound simultaneously decoded scans across requests, including their retained output.
 _scan_upload_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="offline-scan")
@@ -445,6 +446,11 @@ def papers_publications_revoke(
     except (ValueError, PermissionError, sqlite3.IntegrityError) as e:
         _raise_api_error(e)
     return {"publication": publication}
+
+@router.get("/teacher/publications/{publication_id}/monitor")
+def live_monitor(publication_id: str, user: Annotated[dict, Depends(current_platform_user)]):
+    return monitor(require_platform_root(), user, publication_id)
+
 
 @router.get("/teacher/workbench")
 def read_teacher_workbench(user: Annotated[dict[str, Any], Depends(current_platform_user)]) -> dict[str, Any]:

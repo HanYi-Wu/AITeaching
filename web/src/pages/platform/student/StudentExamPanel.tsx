@@ -1,4 +1,5 @@
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
+import { platformRequest } from "../../../platform/platformRequest";
 import type { StudentAnswerImage, StudentQuestionRecord } from "../../../platform/auth";
 import { Save, Send } from "lucide-react";
 import { formatSubjectLabel } from "../../../lib/subjectLabels";
@@ -58,6 +59,19 @@ export function StudentExamPanel({
   message: string | null;
 }) {
   const exam = controller;
+  const [flagged, setFlagged] = useState<string[]>([]);
+  useEffect(() => {
+    const attempt = controller.activeAttempt;
+    if (attempt?.status !== "in_progress") return;
+    const controllerStop = new AbortController();
+    const ping = () => {
+      if (navigator.onLine !== false) void platformRequest("/api/student/attempts/" + encodeURIComponent(attempt.id) + "/heartbeat",
+        {method: "POST", signal: controllerStop.signal}).catch(() => {});
+    };
+    ping();
+    const interval = window.setInterval(ping, 25000);
+    return () => { controllerStop.abort(); window.clearInterval(interval); };
+  }, [controller.activeAttempt?.id, controller.activeAttempt?.status]);
   const {
     activeAttempt,
     questions,
@@ -113,6 +127,7 @@ export function StudentExamPanel({
             {saveStatus === "error" ? " 同步失败，联网后自动重试。" : ""}
           </p>}
         <StudentQuestionNav
+          flagged={flagged}
           questions={questions}
           answers={answers}
           imageAnswers={imageAnswers}
@@ -120,8 +135,13 @@ export function StudentExamPanel({
 
         <fieldset className="min-w-0 space-y-5" disabled={remainingSeconds === 0}>
           {questions.map((question, index) => (
+            <div key={question.question_id}>
+            <button type="button" aria-pressed={flagged.includes(question.question_id)}
+              className="mb-1 rounded-lg border px-2 py-1 text-xs text-or-muted"
+              onClick={() => setFlagged(ids => ids.includes(question.question_id) ? ids.filter(id => id !== question.question_id) : [...ids, question.question_id])}>
+              {flagged.includes(question.question_id) ? "★ 取消标记" : "☆ 标记疑问"} · 第 {index+1} 题
+            </button>
             <ExamQuestion
-              key={question.question_id}
               anchorId={`student-question-${index + 1}`}
               question={question}
               value={answers[question.question_id] ?? ""}
@@ -135,6 +155,7 @@ export function StudentExamPanel({
               onFileDialogOpen={exam.onFileDialogOpen}
               onFileDialogClose={exam.onFileDialogClose}
             />
+            </div>
           ))}
         </fieldset>
 

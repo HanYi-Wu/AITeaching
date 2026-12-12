@@ -1,12 +1,14 @@
 import type { StudentAnswerImage, StudentQuestionRecord } from "../../platform/auth";
 
 interface StudentQuestionNavProps {
+  flagged?: string[];
   questions: StudentQuestionRecord[];
   answers: Record<string, string>;
   imageAnswers: Record<string, StudentAnswerImage[]>;
 }
 
 export function StudentQuestionNav({
+  flagged = [],
   questions,
   answers,
   imageAnswers,
@@ -31,6 +33,7 @@ export function StudentQuestionNav({
             }`}
           >
             {index + 1}
+            {flagged.includes(question.question_id) && <span className="ml-1 text-amber-600" aria-label="已标记">★</span>}
           </a>
         );
       })}

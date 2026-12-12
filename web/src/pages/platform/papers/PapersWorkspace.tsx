@@ -407,6 +407,8 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
     submissions: PaperSubmissionRecord[];
   }>({ ownerKey: "", submissions: [] });
   const [selectedGradingAttemptId, setSelectedGradingAttemptId] = useState("");
+  const [pinnedQuestion, setPinnedQuestion] = useState("");
+  const gradingCursor = useRef("");
   const [submissionMode, setSubmissionMode] = useState<PaperSubmissionMode>("online");
   const [maxScreenSwitches, setMaxScreenSwitches] = useState(0);
   const [timeLimitMinutes, setTimeLimitMinutes] = useState(0);
@@ -788,6 +790,16 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
     : [];
   const selectedGradingSubmission =
     submissions.find((submission) => submission.attempt_id === selectedGradingAttemptId) ?? submissions[0] ?? null;
+  const focusedQuestion = selectedGradingSubmission?.answers.some(a => a.question_id === pinnedQuestion) ? pinnedQuestion : "";
+  const gradingRoster = focusedQuestion ? submissions.filter(s =>
+    s.publication_id === selectedGradingSubmission?.publication_id && s.answers.some(a => a.question_id === focusedQuestion)) : submissions;
+  const gradingPosition = gradingRoster.findIndex(s => s.attempt_id === selectedGradingSubmission?.attempt_id);
+  const cursor = JSON.stringify([gradingOwnerKey, selectedGradingSubmission?.attempt_id, focusedQuestion]);
+  gradingCursor.current = cursor;
+  const moveGrading = (amount: number) => {
+    const next = gradingRoster[gradingPosition + amount];
+    if (next && gradingCursor.current === cursor) setSelectedGradingAttemptId(next.attempt_id);
+  };
   const gradingDraftOwnerRef = useRef(gradingOwnerKey);
   if (gradingDraftOwnerRef.current !== gradingOwnerKey) {
     gradingDraftOwnerRef.current = gradingOwnerKey;
@@ -1119,6 +1131,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
     }
     setSubmissions([]);
     setSelectedGradingAttemptId("");
+    setPinnedQuestion("");
     setGradingDrafts({});
     clearScanObjectUrls();
     setSelectedClassIds(assignStudent && selectedPaperId ? [assignStudent.classId] : []);
@@ -1582,7 +1595,10 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
         ),
       }));
       await loadSelectedSubmissions();
-      if (gradingRequests.isCurrentSave(gradingSave)) setMessage(gradingSaveMessage(accepted.fields));
+      if (gradingRequests.isCurrentSave(gradingSave)) {
+        setMessage(gradingSaveMessage(accepted.fields));
+        if (focusedQuestion === questionId && accepted.fields.score && accepted.fields.feedback) moveGrading(1);
+      }
     } catch (e) {
       gradingRequests.finishSave(gradingSave);
       if (gradingRequests.isCurrentSave(gradingSave)) reportError(e);
@@ -2455,7 +2471,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
                   )}
                 >
                   <LazyGradingWorkspace
-                    submissions={submissions}
+                    submissions={gradingRoster}
                     selectedSubmission={selectedGradingSubmission}
                     batchBusy={busy === "ai-grade:batch"}
                     submissionsBusy={submissionsBusy}
@@ -2463,6 +2479,10 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
                     onBatch={() => void suggestLoadedPendingGrades()}
                     onReload={() => void loadSelectedSubmissions()}
                     onSelectSubmission={setSelectedGradingAttemptId}
+                    question={focusedQuestion}
+                    onQuestion={setPinnedQuestion}
+                    position={gradingPosition}
+                    onStep={moveGrading}
                   >
                     {selectedGradingSubmission &&
                     detailMountStages.gradingAttemptId === selectedGradingSubmission.attempt_id &&
@@ -2477,7 +2497,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
                           onLoadScan={(pageIndex) => void loadOfflineScanImage(selectedGradingSubmission, pageIndex)}
                           onComplete={() => void completeGrading(selectedGradingSubmission)}
                         >
-                          {selectedGradingSubmission.answers.map((answer) => {
+                          {selectedGradingSubmission.answers.filter(answer => !focusedQuestion || answer.question_id === focusedQuestion).map((answer) => {
                             const key = gradeKey(selectedGradingSubmission.attempt_id, answer.question_id);
                             const source = toGradingDraftSource(answer);
                             const draft = getGradingDraft(gradingDrafts, key, source);
