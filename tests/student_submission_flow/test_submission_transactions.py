@@ -39,6 +39,26 @@ def _answer_rows(attempt_id: str):
         ]
 
 
+def test_images_only_in_authorized_review(web_client, opened_student_attempt):
+    from io import BytesIO
+    import base64
+    from PIL import Image
+    headers, attempt_id, _, _ = opened_student_attempt
+    buf = BytesIO()
+    Image.new("RGB", (800, 600), "blue").save(buf, format="PNG")
+    image = {"data_url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
+    answers = [{"question_id": "math/q1", "answer": "A", "images": [image]}]
+    base = f"/api/student/attempts/{attempt_id}"
+    view = f"/api/student/result-image?attempt_id={attempt_id}&question_id=math/q1&index=0"
+    assert web_client.post(base + "/answers", headers=headers, json={"answers": answers}).status_code == 200
+    assert web_client.get(view, headers=headers).status_code == 404
+    assert web_client.post(base + "/submit", headers=headers, json={"answers": answers}).status_code == 200
+    detail = web_client.get("/api/student/results?attempt_id=" + attempt_id, headers=headers).json()["results"][0]
+    assert detail["answers"][0]["image_count"] == 1 and "data_url" not in str(detail)
+    assert Image.open(BytesIO(web_client.get(view, headers=headers).content)).size == (360, 270)
+    assert web_client.get(view.replace(attempt_id, "other"), headers=headers).status_code == 404
+
+
 def test_duplicate_submit_idempotent_and_preserves_score(web_client, opened_student_attempt):
     headers, attempt_id, _, _ = opened_student_attempt
     url = f"/api/student/attempts/{attempt_id}/submit"

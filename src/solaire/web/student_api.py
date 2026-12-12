@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import hashlib
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,6 +16,7 @@ from solaire.web.project_layout import ensure_project_layout
 from solaire.web.student_service import (
     list_student_papers,
     list_student_results,
+    student_result_summaries,
     record_student_proctor_event,
     save_student_answers,
     start_student_publication,
@@ -60,15 +63,22 @@ def _raise_api_error(exc: Exception) -> None:
     raise exc
 
 
+def _feed(key: str, entries: list[dict], since: str | None):
+    # A countdown changes every second; send again only when availability changes.
+    stable = [{k: v for k, v in item.items() if k != "remaining_seconds"} for item in entries]
+    version = hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
+    return {"version": version, "unchanged": True} if since == version else {key: entries, "version": version}
+
+
 @router.get("/student/papers")
-def student_papers(user: Annotated[dict[str, Any], Depends(current_platform_user)]) -> dict[str, Any]:
+def student_papers(user: Annotated[dict[str, Any], Depends(current_platform_user)], pending: bool = False, since: str | None = None) -> dict[str, Any]:
     root = require_platform_root()
     project_root = _content_root()
     try:
-        papers = list_student_papers(root, project_root, user)
+        papers = list_student_papers(root, project_root, user, pending_only=pending)
     except (PermissionError, FileNotFoundError, ValueError, sqlite3.IntegrityError) as e:
         _raise_api_error(e)
-    return {"papers": papers}
+    return _feed("papers", papers, since) if pending else {"papers": papers}
 
 
 @router.post("/student/publications/{publication_id}/start")
@@ -150,11 +160,52 @@ def student_attempt_submit(
 
 
 @router.get("/student/results")
-def student_results(user: Annotated[dict[str, Any], Depends(current_platform_user)]) -> dict[str, Any]:
+def student_results(user: Annotated[dict[str, Any], Depends(current_platform_user)], summary: bool = False,
+                    since: str | None = None, attempt_id: str | None = None) -> dict[str, Any]:
     root = require_platform_root()
     project_root = _content_root()
     try:
-        results = list_student_results(root, project_root, user)
+        if summary:
+            return _feed("results", student_result_summaries(root, user), since)
+        results = list_student_results(root, project_root, user, attempt_id=attempt_id)
+        if attempt_id:
+            for result in results:
+                for answer in result["answers"]:
+                    answer["image_count"] = len(answer.pop("images", []))
     except (PermissionError, FileNotFoundError, ValueError, sqlite3.IntegrityError) as e:
         _raise_api_error(e)
     return {"results": results}
+
+
+@router.get("/student/result-image")
+def student_result_image(user: Annotated[dict[str, Any], Depends(current_platform_user)],
+                         attempt_id: str, question_id: str, index: int, thumbnail: bool = True):
+    import base64
+    from contextlib import closing
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    from fastapi.responses import Response
+    from solaire.web.platform_db import connect
+    from solaire.web.papers.student_sessions import _student_for_user_in_connection
+
+    with closing(connect(require_platform_root())) as db:
+        student = _student_for_user_in_connection(db, user)
+        row = db.execute("""
+            SELECT a.answer_payload FROM student_answers a JOIN student_attempts sa ON sa.id=a.attempt_id
+            WHERE sa.student_id=? AND sa.id=? AND sa.grading_completed_at IS NOT NULL
+              AND sa.submitted_at IS NOT NULL AND a.question_id=?
+        """, (student["id"], attempt_id, question_id)).fetchone()
+    if not row or index < 0:
+        raise HTTPException(404, "答题图不可用")
+    try:
+        data = json.loads(row[0])["images"][index]["data_url"].split(",", 1)[1]
+        with Image.open(BytesIO(base64.b64decode(data, validate=True))) as image:
+            if image.width * image.height > 24_000_000:
+                raise ValueError
+            if thumbnail:
+                image.thumbnail((360, 360))
+            stream = BytesIO()
+            ImageOps.exif_transpose(image).convert("RGB").save(stream, "JPEG", quality=82 if thumbnail else 95)
+    except (OSError, ValueError, TypeError, IndexError, AttributeError, KeyError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "无法读取答题图") from exc
+    return Response(stream.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})

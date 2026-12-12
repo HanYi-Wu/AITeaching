@@ -446,6 +446,12 @@ def test_student_answers_online_paper_and_views_result_analysis(web_client: Test
     published_paper = web_client.get("/api/papers", headers=teacher_headers).json()["papers"][0]
     assert published_paper["submitted_student_count"] == 1
     assert published_paper["published_student_count"] == 1
+    feed = web_client.get("/api/student/results?summary=1", headers=student_headers).json()
+    assert feed["results"][0]["answers"] == []
+    assert feed["results"][0]["analysis"]["wrong_count"] == 1
+    assert web_client.get("/api/student/results?summary=1&since=" + feed["version"], headers=student_headers).json()["unchanged"]
+    assert web_client.get("/api/student/results?attempt_id=unknown", headers=student_headers).json()["results"] == []
+    assert web_client.get("/api/student/papers?pending=1", headers=student_headers).json()["papers"] == []
 
     results = web_client.get("/api/student/results", headers=student_headers)
     assert results.status_code == 200

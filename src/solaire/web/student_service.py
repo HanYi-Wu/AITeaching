@@ -344,7 +344,33 @@ def _load_student_answers_for_attempts(
     return answers_by_attempt
 
 
-def list_student_results(root: Path, project_root: Path, user: dict[str, Any]) -> list[dict[str, Any]]:
+def student_result_summaries(root: Path, user: dict[str, Any]) -> list[dict[str, Any]]:
+    student = _student_for_user(root, user)
+    with closing(connect(root)) as db:
+        rows = db.execute("""
+            SELECT sa.id, sa.publication_id, sa.status, sa.started_at, sa.submitted_at, sa.score, sa.max_score,
+                   sa.grading_completed_at, sa.time_spent_seconds, ep.title, ep.recipient_scope, ep.submission_mode,
+                   ep.status AS publication_status, pr.id AS paper_id, pr.exam_id, COALESCE(ep.subject,pr.subject) AS subject,
+                   COUNT(a.id) AS answered, SUM(a.is_correct=1) AS correct, SUM(a.is_correct=0) AS wrong,
+                   MAX(a.graded_at) AS last_graded
+            FROM student_attempts sa JOIN exam_publications ep ON ep.id=sa.publication_id
+            JOIN paper_records pr ON pr.id=ep.paper_id LEFT JOIN student_answers a ON a.attempt_id=sa.id
+            WHERE sa.student_id=? AND (sa.status='submitted' OR sa.submitted_at IS NOT NULL)
+            GROUP BY sa.id ORDER BY sa.submitted_at DESC, sa.id
+        """, (student["id"],)).fetchall()
+    items = []
+    for row in rows:
+        item = _attempt_payload(dict(row))
+        item.update(attempt_id=row["id"], summary_only=True, answers=[], analysis={
+            "answered_count": row["answered"],
+            "correct_count": (row["correct"] or 0) if item["show_results"] else None,
+            "wrong_count": (row["wrong"] or 0) if item["show_results"] else None,
+        }, revision=row["last_graded"] if item["show_results"] else None)
+        items.append(item)
+    return items
+
+
+def list_student_results(root: Path, project_root: Path, user: dict[str, Any], *, attempt_id: str | None = None) -> list[dict[str, Any]]:
     student = _student_for_user(root, user)
     with closing(connect(root)) as con, con:
         rows = con.execute(
@@ -358,9 +384,10 @@ def list_student_results(root: Path, project_root: Path, user: dict[str, Any]) -
             JOIN exam_publications ep ON ep.id = sa.publication_id
             JOIN paper_records pr ON pr.id = ep.paper_id
             WHERE sa.student_id = ? AND (sa.status = 'submitted' OR sa.submitted_at IS NOT NULL)
+              AND (? IS NULL OR sa.id=?)
             ORDER BY sa.submitted_at DESC
             """,
-            (str(student["id"]),),
+            (str(student["id"]), attempt_id, attempt_id),
         ).fetchall()
         attempt_ids = [str(row["id"]) for row in rows if row["id"] is not None]
         answers_by_attempt = _load_student_answers_for_attempts(con, attempt_ids)

@@ -526,9 +526,13 @@ export type StudentAttemptRecord = Omit<StudentPaperRecord, "attempt_id" | "ques
 };
 
 export type StudentResultRecord = StudentAttemptRecord & {
+  summary_only?: boolean;
+  grading_completed_at?: string;
+  revision?: string;
   attempt_id: string;
   answers: Array<{
     question_id: string;
+    image_count?: number;
     answer?: unknown;
     images?: StudentAnswerImage[];
     score?: number | null;

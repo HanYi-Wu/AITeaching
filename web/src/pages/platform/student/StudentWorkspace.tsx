@@ -80,6 +80,9 @@ export function StudentWorkspace({ user, onLogout }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [papers, setPapers] = useState<StudentPaperRecord[]>([]);
   const [results, setResults] = useState<StudentResultRecord[]>([]);
+  const versions = useRef<{ papers?: string; results?: string }>({});
+  const [resultPage, setResultPage] = useState(0);
+  const [scopeFilter, setScopeFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const studentNavigationRef = useRef<HTMLElement>(null);
   const navigationEpochRef = useRef(0);
@@ -98,7 +101,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
   const overdue = papers.filter(paper => paper.expired && !["submitted", "completed"].includes(paper.status));
   const latestResult = results.find((result) => result.score_percent != null) ?? null;
   const mustChangePassword = Boolean(profile.must_change_password);
-  const shouldRefreshResults = activeView === "results" && results.length > 0;
+  const shouldRefreshResults = activeView === "results" || activeView === "home";
   const resultSubjects = useMemo(
     () => Array.from(new Set(results.map((result) => result.subject?.trim() || "未分科"))),
     [results],
@@ -108,10 +111,14 @@ export function StudentWorkspace({ user, onLogout }: Props) {
     return results.filter((result) => {
       const searchableText = [result.title, result.subject || "", result.exam_id].join(" ").toLocaleLowerCase();
       return (!query || searchableText.includes(query))
+        && (!scopeFilter || result.recipient_scope === scopeFilter)
         && (!resultSubjectFilter || (result.subject?.trim() || "未分科") === resultSubjectFilter)
         && (!resultStatusFilter || resultStatusFilter === resultStatusGroup(result.status));
     });
-  }, [results, resultSearch, resultSubjectFilter, resultStatusFilter]);
+  }, [results, resultSearch, resultSubjectFilter, resultStatusFilter, scopeFilter]);
+  useEffect(() => setResultPage(0), [resultSearch, resultSubjectFilter, resultStatusFilter, scopeFilter, user.id]);
+  const lastPage = Math.max(0, Math.ceil(filteredResults.length / 10) - 1);
+  const pageIndex = Math.min(lastPage, resultPage);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -119,8 +126,9 @@ export function StudentWorkspace({ user, onLogout }: Props) {
     try {
       const [paperData, resultData] = await Promise.all([listStudentPapers(), listStudentResults()]);
       if (accountIdRef.current === user.id) {
-        setPapers(paperData.papers);
-        setResults(resultData.results);
+        versions.current = { papers: paperData.version, results: resultData.version };
+        setPapers(paperData.papers ?? []);
+        setResults(resultData.results ?? []);
       }
     } catch (e) {
       if (accountIdRef.current === user.id) setMessage(e instanceof Error ? e.message : String(e));
@@ -144,6 +152,8 @@ export function StudentWorkspace({ user, onLogout }: Props) {
     setProfile(user);
     setActiveView(user.must_change_password ? "account" : "home");
     setPapers([]);
+    versions.current = {};
+    setScopeFilter("");
     setResults([]);
     setMessage(null);
     setBusy(null);
@@ -176,10 +186,14 @@ export function StudentWorkspace({ user, onLogout }: Props) {
       if (document.hidden || pending || !isCurrentSession()) return;
       pending = true;
       const requests = [
-        listStudentPapers().then(result => { if (isCurrentSession()) setPapers(result.papers); }),
+        listStudentPapers(versions.current.papers).then(result => {
+          if (isCurrentSession() && result.papers) { versions.current.papers = result.version; setPapers(result.papers); }
+        }),
       ];
       if (shouldRefreshResults) {
-        requests.push(listStudentResults().then(result => { if (isCurrentSession()) setResults(result.results); }));
+        requests.push(listStudentResults(versions.current.results).then(result => {
+          if (isCurrentSession() && result.results) { versions.current.results = result.version; setResults(result.results); }
+        }));
       }
       void Promise.allSettled(requests).finally(() => { pending = false; });
     }, 15000);
@@ -715,6 +729,9 @@ export function StudentWorkspace({ user, onLogout }: Props) {
               <div className="mb-4 flex items-center gap-2">
                 <BarChart3 className="h-5 w-5 text-[var(--or-muted)]" />
                 <h2 className="text-lg font-semibold tracking-tight text-[var(--or-text)]">成绩与分析</h2>
+                <select className="ml-auto rounded-lg border bg-or-card p-2 text-sm" aria-label="成绩范围" value={scopeFilter} onChange={e => setScopeFilter(e.target.value)}>
+                  <option value="">全部来源</option><option value="class">班级试卷</option><option value="student">个人练习</option>
+                </select>
               </div>
 
               <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_auto] xl:items-end">
@@ -767,8 +784,9 @@ export function StudentWorkspace({ user, onLogout }: Props) {
                     setResultSearch("");
                     setResultSubjectFilter("");
                     setResultStatusFilter("");
+                    setScopeFilter("");
                   }}
-                  disabled={!resultSearch && !resultSubjectFilter && !resultStatusFilter}
+                  disabled={!resultSearch && !resultSubjectFilter && !resultStatusFilter && !scopeFilter}
                   className="rounded-xl border border-[var(--or-outline)] bg-[var(--or-card)] px-4 py-2 text-sm font-semibold text-[var(--or-muted)] hover:bg-[var(--or-page)] disabled:cursor-not-allowed disabled:opacity-40 transition-colors"
                 >
                   清空筛选
@@ -776,7 +794,12 @@ export function StudentWorkspace({ user, onLogout }: Props) {
               </div>
 
               <div className="space-y-4">
-                {filteredResults.map((result) => (
+                {lastPage > 0 && <nav aria-label="成绩分页" className="flex items-center justify-center gap-4 text-sm">
+                  <button className="or-button or-button-outline p-2" disabled={!pageIndex} onClick={() => setResultPage(pageIndex-1)}>上一页</button>
+                  {pageIndex+1} / {lastPage+1}
+                  <button className="or-button or-button-outline p-2" disabled={pageIndex===lastPage} onClick={() => setResultPage(pageIndex+1)}>下一页</button>
+                </nav>}
+                {filteredResults.slice(pageIndex * 10, pageIndex * 10 + 10).map((result) => (
                   <article
                     key={result.attempt_id}
                     data-testid={`student-result-${result.attempt_id}`}
@@ -826,7 +849,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
                             </div>
                           )}
                         >
-                          <StudentResultDetails result={result} />
+                          <StudentResultDetails key={result.summary_only ? [result.attempt_id, result.revision, result.score, result.grading_completed_at].join(":") : result.attempt_id} result={result} />
                         </DeferredMount>
                       </>
                     ) : (
@@ -850,6 +873,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
                         setResultSearch("");
                         setResultSubjectFilter("");
                         setResultStatusFilter("");
+                        setScopeFilter("");
                       }}
                       className="font-semibold text-[var(--or-text)] underline underline-offset-2"
                     >

@@ -5,6 +5,9 @@ from __future__ import annotations
 from contextlib import closing
 
 import json
+import hashlib
+from collections import OrderedDict
+from threading import Lock
 import uuid
 from pathlib import Path
 from typing import Any
@@ -217,15 +220,42 @@ def _attempt_payload(row: dict[str, Any]) -> dict[str, Any]:
             payload["practice_metadata"] = metadata
     return payload
 
-def list_student_papers(root: Path, project_root: Path, user: dict[str, Any]) -> list[dict[str, Any]]:
+_summary_lock = Lock()
+_summaries: OrderedDict[bytes, tuple[int, float]] = OrderedDict()
+
+
+def _question_totals(project_root: Path, attempt: dict, root: Path) -> tuple[int, float]:
+    # Cache only numbers for immutable snapshots. Legacy questions need the repair path.
+    raw = attempt.get("question_payload_json")
+    key = hashlib.sha256(raw.encode()).digest() if raw and attempt.get("question_payload_version", 0) >= 3 else None
+    if key:
+        with _summary_lock:
+            if key in _summaries:
+                return _summaries[key]
+    questions, _ = _load_attempt_question_payloads(project_root, attempt, root=root)
+    totals = len(questions), round(sum(float(q.get("score_per_item") or 0) for q in questions), 2)
+    if key:
+        with _summary_lock:
+            _summaries[key] = totals
+            if len(_summaries) > 2048:
+                _summaries.popitem(last=False)
+    return totals
+
+
+def list_student_papers(root: Path, project_root: Path, user: dict[str, Any], *, pending_only: bool = False) -> list[dict[str, Any]]:
     student = _student_for_user(root, user)
     student_id = str(student["id"])
     with closing(connect(root)) as con, con:
         pub_rows = con.execute(
             """
-            SELECT DISTINCT ep.id
+            SELECT ep.id AS target_publication, sa.*, ep.title, ep.status AS publication_status,
+                   ep.submission_mode, ep.recipient_scope, ep.start_at, ep.end_at, ep.time_limit_minutes,
+                   pr.exam_id, COALESCE(ep.subject, pr.subject) AS subject, pr.id AS paper_id, pr.title AS paper_title
             FROM exam_publications ep
+            JOIN paper_records pr ON pr.id=ep.paper_id
+            LEFT JOIN student_attempts sa ON sa.publication_id=ep.id AND sa.student_id=?
             WHERE ep.status IN ('published', 'paused', 'closed')
+              AND (? = 0 OR sa.id IS NULL OR sa.status NOT IN ('submitted','completed'))
               AND (
                   ((ep.practice_kind IS NULL AND ep.recipient_scope = 'class'
                     AND NOT EXISTS (SELECT 1 FROM content_folders cf WHERE cf.id=ep.folder_id AND cf.kind='paper'))
@@ -233,23 +263,18 @@ def list_student_papers(root: Path, project_root: Path, user: dict[str, Any]) ->
                      SELECT 1 FROM publication_classes pc JOIN class_students cs ON cs.class_id=pc.class_id
                      WHERE pc.publication_id=ep.id AND cs.student_id=?
                    ))
-                OR EXISTS (
-                    SELECT 1 FROM student_attempts assigned
-                    WHERE assigned.publication_id=ep.id AND assigned.student_id=?
-                )
+                OR sa.id IS NOT NULL
               )
             ORDER BY ep.created_at DESC
             """,
-            (student_id, student_id),
+            (student_id, int(pending_only), student_id),
         ).fetchall()
     items: list[dict[str, Any]] = []
     for row in pub_rows:
-        attempt = _ensure_assigned_attempt(root, str(row["id"]), student_id)
+        attempt = dict(row) if row["id"] else _ensure_assigned_attempt(root, str(row["target_publication"]), student_id)
         payload = _attempt_payload(attempt)
         try:
-            questions, _answers = _load_attempt_question_payloads(project_root, attempt, root=root)
-            question_count = len(questions)
-            paper_max_score = round(sum(float(item.get("score_per_item") or 0) for item in questions), 2)
+            question_count, paper_max_score = _question_totals(project_root, attempt, root)
         except Exception:
             question_count = 0
             paper_max_score = None

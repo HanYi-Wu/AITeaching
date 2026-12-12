@@ -13,6 +13,7 @@ import {
 import { AnswerRelationEditor } from '../../../components/AnswerRelationEditor';
 import { ANSWER_LOGIC_PREFIX } from '../../../lib/answerLogic';
 import { loadSessionToken } from "../../../platform/session";
+import { buildQuery, downloadAuthorizedBlob, platformRequest } from "../../../platform/platformRequest";
 import "../../../ui-redesign/g54/g54.css";
 
 export function StudentNavButton({
@@ -212,7 +213,43 @@ export const StudentPracticeComparisonCard = memo(function StudentPracticeCompar
   );
 });
 
+function ReviewImage({ attempt, question, index }: { attempt: string; question: string; index: number }) {
+  const [large, setLarge] = useState(false);
+  const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let disposed = false, url = "";
+    setFailed(false);
+    void downloadAuthorizedBlob("/api/student/result-image" + buildQuery({
+      attempt_id: attempt, question_id: question, index, thumbnail: large ? 0 : 1,
+    })).then(blob => {
+      if (!disposed) { url = URL.createObjectURL(blob); setSrc(url); }
+    }).catch(() => { if (!disposed) setFailed(true); });
+    return () => { disposed = true; if (url) URL.revokeObjectURL(url); };
+  }, [attempt, question, index, large]);
+  return <button type="button" className="rounded-lg border p-1" aria-label={large ? "缩小答题图片" : "放大答题图片"} onClick={() => setLarge(!large)}>
+    {failed ? "图片未载入，点击重试" : src ? <img src={src} alt={"答题图 " + (index+1)} className={large ? "max-w-full" : "h-28 max-w-44 object-contain"} /> : "图片加载中…"}
+  </button>;
+}
+
 export const StudentResultDetails = memo(function StudentResultDetails({ result }: { result: StudentResultRecord }) {
+  const [detail, setDetail] = useState<StudentResultRecord>();
+  const [status, setStatus] = useState<"idle" | "loading" | "failed">("idle");
+  if (!result.summary_only) return <AnswerReview result={result} />;
+  if (detail) return <><button className="mt-3 text-sm text-or-primary" onClick={() => setDetail(undefined)}>收起复盘</button><AnswerReview result={detail} /></>;
+  return <button type="button" disabled={status === "loading"} className="or-button or-button-outline mt-3 p-2 text-sm" onClick={async () => {
+    setStatus("loading");
+    try {
+      const response = await platformRequest<{ results: StudentResultRecord[] }>("/api/student/results" + buildQuery({attempt_id: result.attempt_id}));
+      const row = response.results[0];
+      if (!row?.show_results || row.attempt_id !== result.attempt_id) throw new Error();
+      setDetail(row);
+      setStatus("idle");
+    } catch { setStatus("failed"); }
+  }}>{status === "loading" ? "正在读取…" : status === "failed" ? "复盘暂不可用，点击重试" : "查看逐题复盘"}</button>;
+});
+
+function AnswerReview({ result }: { result: StudentResultRecord }) {
   const [wrongOnly, setWrongOnly] = useState(false);
   const reviewAnswers = useMemo(
     () => (wrongOnly ? result.answers.filter((answer) => answer.is_correct === false) : result.answers),
@@ -316,6 +353,9 @@ export const StudentResultDetails = memo(function StudentResultDetails({ result 
                 <p>正确答案：{String(answer.correct_answer ?? "以教师批改为准")}</p>
               </div>
 
+              {!!answer.image_count && <div className="mt-3 flex flex-wrap gap-2.5">
+                {Array.from({length: answer.image_count}, (_, i) => <ReviewImage key={i} attempt={result.attempt_id} question={answer.question_id} index={i} />)}
+              </div>}
               {answer.images?.length ? (
                 <div className="mt-3 flex flex-wrap gap-2.5">
                   {answer.images.map((image) => (
@@ -352,7 +392,7 @@ export const StudentResultDetails = memo(function StudentResultDetails({ result 
       </div>
     </div>
   );
-});
+}
 
 export function QuestionAnswer({
   question,

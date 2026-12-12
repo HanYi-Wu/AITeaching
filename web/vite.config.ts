@@ -73,7 +73,7 @@ export default defineConfig({
         for (const entry of readdirSync(directory, { withFileTypes: true })) {
           const file = path.join(directory, entry.name);
           if (entry.isDirectory()) compress(file);
-          else if (entry.isFile() && /\.(js|css|svg|json)$/.test(entry.name)) {
+          else if (entry.isFile() && /\.(m?js|css|svg|json)$/.test(entry.name)) {
             const bytes = readFileSync(file);
             if (bytes.length > 1024) {
               const compressed = gzipSync(bytes, { level: 9 });

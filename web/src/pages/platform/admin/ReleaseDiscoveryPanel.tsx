@@ -8,6 +8,9 @@ type Status = {
   latest: string | null;
   checked_at: string | null;
   online_package_available?: boolean;
+  reason?: "rate_limit" | "timeout" | "metadata" | "network";
+  source?: string;
+  retry_at?: string;
 };
 
 type Receipt = { package_id: string; version: string; base: string; file_count?: number; source?: "github";
@@ -29,6 +32,7 @@ const labels: Record<Status["status"], string> = {
 export function ReleaseDiscoveryPanel() {
   const [result, setResult] = useState<Status | null>(null);
   const [failed, setFailed] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [inbox, setInbox] = useState<Inbox | null>(null);
   const [packageFile, setPackageFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -118,7 +122,19 @@ export function ReleaseDiscoveryPanel() {
   }
 
   return <section aria-labelledby="admin-update-title" className="mb-4 rounded-xl border p-4">
-    <h2 id="admin-update-title" className="font-semibold">版本更新</h2>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="admin-update-title" className="font-semibold">版本更新</h2>
+      <button className="or-button or-button-outline p-2 text-sm" disabled={checking || result?.status === "disabled"} onClick={async () => {
+        setChecking(true);
+        try {
+          setResult(await platformRequest<Status>("/api/admin/system/updates/check", { method: "POST" }));
+          setFailed(false);
+        } catch { setFailed(true); } finally { setChecking(false); }
+      }}>{checking ? "检查中…" : "检查更新"}</button>
+    </div>
+    {result?.reason && <p className="mt-1 text-xs text-or-muted">{{rate_limit: "GitHub 请求额度已用完", timeout: "连接超时", network: "更新地址不可达或拒绝访问", metadata: "版本信息无效"}[result.reason]}
+      {result.retry_at && " · 最早重试 " + new Date(result.retry_at).toLocaleString()}</p>}
+    {result?.source === "mirror" && <p className="text-xs text-or-muted">最近版本信息来自备用地址</p>}
     <p role="status" className="mt-1 text-sm">{failed ? "无法读取后台检查状态" : result ? labels[result.status] : "正在读取检查状态…"}</p>
     {result && <p className="mt-1 text-sm">已安装 {result.installed}{result.latest ? ` · 最近发现 ${result.latest}` : ""}{result.checked_at ? ` · 检查时间 ${new Date(result.checked_at).toLocaleString()}` : ""}</p>}
     {result?.status === "available" && !result.online_package_available && <p className="mt-1 text-xs text-or-muted">此 Release 没有可识别的 ZIP，可手动上传签名包。</p>}

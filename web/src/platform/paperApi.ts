@@ -380,8 +380,8 @@ export function uploadPaperScores(examId: string, file: File): Promise<{ batch_i
   return platformRequest(`/api/exams/${encodeURIComponent(examId)}/scores`, { method: "POST", body: fd });
 }
 
-export function listStudentPapers(): Promise<{ papers: StudentPaperRecord[] }> {
-  return platformRequest("/api/student/papers");
+export function listStudentPapers(since?: string): Promise<{ papers?: StudentPaperRecord[]; version?: string }> {
+  return platformRequest("/api/student/papers" + buildQuery({ pending: 1, since }));
 }
 
 export function startStudentPaper(
@@ -427,8 +427,8 @@ export function submitStudentAttempt(
   });
 }
 
-export function listStudentResults(): Promise<{ results: StudentResultRecord[] }> {
-  return platformRequest("/api/student/results");
+export function listStudentResults(since?: string): Promise<{ results?: StudentResultRecord[]; version?: string }> {
+  return platformRequest("/api/student/results" + buildQuery({ summary: 1, since }));
 }
 
 export function updateStudentAccount(payload: {
