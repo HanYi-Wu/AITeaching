@@ -56,6 +56,47 @@ def test_organizer_undo_respects_owner_and_intervening_changes(opened_student_at
         last_agent_change(root, user, token)
 
 
+def test_presence_module_validates_attempt_and_falls_back_on_outage(opened_student_attempt, monkeypatch):
+    from solaire.web.papers import classroom, presence_store
+    from solaire.web.platform_db import exam_pool
+    _, aid, publication, _ = opened_student_attempt
+    root, user, teacher = default_platform_root(), _db_user(), _db_user("teacher")
+    monkeypatch.setenv("EH_PRESENCE_STORE", "mysql")
+    calls = []
+    monkeypatch.setattr(presence_store, "touch", lambda attempt: calls.append(attempt) or True)
+    with exam_pool(root):
+        classroom.heartbeat(root, user, "not-mine")
+        classroom.heartbeat(root, user, aid)
+        assert calls == [aid]
+        monkeypatch.setattr(presence_store, "latest", lambda ids: {i: "2099-01-01T12:00:00Z" for i in ids})
+        snapshot = classroom.monitor(root, teacher, publication)
+        assert not snapshot["presence_degraded"]
+        assert snapshot["items"][0]["seen_at"] == "2099-01-01T12:00:00Z"
+        monkeypatch.setattr(presence_store, "touch", lambda _: None)
+        monkeypatch.setattr(presence_store, "latest", lambda _: None)
+        classroom.heartbeat(root, user, aid)
+        snapshot = classroom.monitor(root, teacher, publication)
+        assert snapshot["presence_degraded"]
+        assert snapshot["items"][0]["seen_at"]
+
+
+def test_pool_shutdown_allows_pending_transaction_to_finish(tmp_path):
+    import sqlite3
+    from contextlib import ExitStack, closing
+    from solaire.web.platform_db import exam_db, exam_pool
+
+    with ExitStack() as pending:
+        with exam_pool(tmp_path):
+            db = pending.enter_context(exam_db(tmp_path, connect, write=True))
+            db.execute("CREATE TABLE pending (value INTEGER)")
+            db.execute("INSERT INTO pending VALUES (42)")
+        assert db.execute("SELECT value FROM pending").fetchone()[0] == 42
+    with pytest.raises(sqlite3.ProgrammingError):
+        db.execute("SELECT 1")
+    with closing(connect(tmp_path)) as fresh:
+        assert fresh.execute("SELECT value FROM pending").fetchone()[0] == 42
+
+
 def test_private_review_and_live_attendance(web_client, opened_student_attempt):
     from tests.test_platform_student_api import _teacher_headers
     from solaire.web.papers.classroom import monitor

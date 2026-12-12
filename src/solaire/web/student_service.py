@@ -35,7 +35,7 @@ from solaire.web.papers.snapshots import (
     _normalize_exam_question_refs, _load_exam_question_payloads,
     _is_placeholder_question, _load_attempt_question_payloads, public_snapshot_identity,
 )
-from solaire.web.platform_db import connect, init_platform_db, row_to_dict
+from solaire.web.platform_db import connect, exam_db, init_platform_db, row_to_dict
 from solaire.common.answer_logic import PREFIX as ANSWER_LOGIC_PREFIX, matches as matches_answer_logic, decode as decode_answer_logic, valid_choice_key
 
 
@@ -232,7 +232,7 @@ def submit_student_attempt(
 
     now = utc_now()
     submitted_rows, cleared_question_ids = _prepare_answer_mutations(attempt_id, answers or [], now)
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect, write=True) as con:
         con.execute("BEGIN IMMEDIATE")
         locked_student = _student_for_user_in_connection(con, user)
         if str(locked_student["id"]) != str(student["id"]):

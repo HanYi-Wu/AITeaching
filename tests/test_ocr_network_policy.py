@@ -71,6 +71,68 @@ def test_sdk_effective_env_url_is_used_for_network_policy(monkeypatch):
         asyncio.run(instance._client.close())
 
 
+def test_worker_limits_and_downsamples(monkeypatch):
+    from fastapi.testclient import TestClient
+    from io import BytesIO
+    from solaire.agent_layer import ocr_worker
+
+    monkeypatch.setenv("EH_OCR_LOW_MEMORY", "1")
+    monkeypatch.delenv("EH_OCR_WORKER", raising=False)
+    monkeypatch.setattr(ocr, "resolve_exe", lambda *_: "tesseract")
+    stream = BytesIO()
+    Image.new("RGB", (4000, 3000), "white").save(stream, format="JPEG")
+
+    def run(cmd, **kwargs):
+        with Image.open(cmd[1]) as page:
+            assert page.mode == "L" and max(page.size) <= 2400
+        assert kwargs["env"]["OMP_THREAD_LIMIT"] == "1"
+        return SimpleNamespace(stdout="test", returncode=0)
+
+    monkeypatch.setattr(ocr.subprocess, "run", run)
+    with TestClient(ocr_worker.app) as client:
+        assert client.post("/recognize", content=stream.getvalue()).json() == {"text": "test"}
+        assert client.post("/recognize?lang=unknown", content=b"x").status_code == 422
+        assert client.post("/recognize", content=b"corrupt").status_code == 422
+        monkeypatch.setattr(ocr_worker, "MAX_FILE_BYTES", 2)
+        assert client.post("/recognize", content=b"abc").status_code == 413
+
+
+def test_missing_engine_not_reported_as_corrupt_image(monkeypatch):
+    from fastapi.testclient import TestClient
+    from solaire.agent_layer import ocr_worker
+
+    monkeypatch.delenv("EH_OCR_WORKER", raising=False)
+    monkeypatch.setattr(ocr, "resolve_exe", lambda *_: None)
+    with TestClient(ocr_worker.app) as client:
+        response = client.post("/recognize", content=b"image")
+        assert response.status_code == 503
+        assert "引擎" in response.json()["detail"]
+
+
+def test_real_low_memory_worker_recognizes_print(monkeypatch):
+    from io import BytesIO
+    from fastapi.testclient import TestClient
+    from PIL import ImageDraw, ImageFont
+    from solaire.agent_layer import ocr_worker
+    if not ocr.resolve_exe("tesseract", "tesseract"):
+        pytest.skip("Tesseract not installed on this test host")
+    monkeypatch.delenv("EH_OCR_WORKER", raising=False)
+    monkeypatch.setenv("EH_OCR_LOW_MEMORY", "1")
+    image = Image.new("RGB", (4000, 3000), "white")
+    try:
+        font = ImageFont.truetype("arial.ttf", 136)
+    except OSError:
+        font = ImageFont.load_default(size=136)
+    ImageDraw.Draw(image).text((140, 340), "OriginReach 12345", fill="black", font=font)
+    raw = BytesIO()
+    image.save(raw, format="JPEG")
+    image.close()
+    with TestClient(ocr_worker.app) as client:
+        response = client.post("/recognize?lang=eng", content=raw.getvalue())
+        assert response.status_code == 200, response.text
+        assert "12345" in response.json()["text"]
+
+
 def test_installed_ocr_can_read_generated_printed_text(tmp_path):
     from PIL import ImageDraw, ImageFont
     if not ocr.resolve_exe('tesseract', 'tesseract'):

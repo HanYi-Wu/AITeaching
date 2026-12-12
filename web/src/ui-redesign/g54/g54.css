@@ -106,6 +106,10 @@
   white-space: nowrap;
 }
 
+.or-g54-timer-pill[data-urgent="true"] {
+  background: var(--or-error, #b42318);
+  color: var(--or-on-error, white);
+}
 .or-g54-proctor-pill {
   display: inline-flex;
   align-items: center;
@@ -181,6 +185,14 @@
   border-color: color-mix(in srgb, var(--or-success) 42%, transparent);
   background-color: var(--or-success-container);
   color: var(--or-on-success);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .or-g54-qnav-btn:active { transform: scale(.94); }
+  .or-g54-question-card:target { animation: or-question-focus .7s ease-out; }
+  @keyframes or-question-focus {
+    from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--or-primary) 50%, transparent); }
+    to { box-shadow: 0 0 0 3px transparent; }
+  }
 }
 
 /* Exam Question Card */
@@ -361,6 +373,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .or-g54-qnav-btn,
   .or-g54-dialog-backdrop,
   .or-g54-dialog,
   .or-g54-card-interactive,

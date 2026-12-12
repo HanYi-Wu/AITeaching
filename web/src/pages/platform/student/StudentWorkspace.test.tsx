@@ -854,6 +854,8 @@ describe("StudentWorkspace", () => {
 
     expect(await screen.findByText("20:34")).toBeInTheDocument();
     expect(screen.getByText("已作答 1 / 2")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "答题进度" })).toHaveAttribute("aria-valuenow", "1");
+    expect(screen.getByRole("link", { name: /跳到首个未答题/ })).toHaveAttribute("href", "#student-question-2");
     expect(screen.getByLabelText("A. 2")).toBeChecked();
     expect(screen.getByText("草稿已恢复")).toBeInTheDocument();
 

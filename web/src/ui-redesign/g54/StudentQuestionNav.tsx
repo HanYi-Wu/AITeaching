@@ -13,7 +13,16 @@ export function StudentQuestionNav({
   answers,
   imageAnswers,
 }: StudentQuestionNavProps) {
+  const unanswered = questions.findIndex(({ question_id: id }) =>
+    !answers[id]?.trim() && !imageAnswers[id]?.length);
+  const marked = new Set(flagged);
+  const firstFlag = questions.findIndex(q => marked.has(q.question_id));
   return (
+    <>
+    {(unanswered >= 0 || firstFlag >= 0) && <div className="mb-1 flex flex-wrap gap-3 text-xs font-medium text-or-primary">
+      {unanswered >= 0 && <a className="py-2 hover:underline" href={`#student-question-${unanswered+1}`}>跳到首个未答题 · 第 {unanswered+1} 题</a>}
+      {firstFlag >= 0 && <a className="py-2 hover:underline" href={`#student-question-${firstFlag+1}`}>查看标记 · {marked.size} 题</a>}
+    </div>}
     <nav
       className="or-g54-qnav-scroll mb-5 flex items-center gap-2 overflow-x-auto pb-2 pt-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
       aria-label="答题导航"
@@ -33,10 +42,11 @@ export function StudentQuestionNav({
             }`}
           >
             {index + 1}
-            {flagged.includes(question.question_id) && <span className="ml-1 text-amber-600" aria-label="已标记">★</span>}
+            {marked.has(question.question_id) && <span className="ml-1 text-amber-600" aria-label="已标记">★</span>}
           </a>
         );
       })}
     </nav>
+    </>
   );
 }

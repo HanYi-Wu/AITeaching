@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
-from solaire.web.platform_db import connect, init_platform_db, row_to_dict
+from solaire.web.platform_db import connect, exam_db, init_platform_db, row_to_dict
 
 PASSWORD_ALGORITHM = "pbkdf2_sha256"
 PASSWORD_ITERATIONS = 260_000
@@ -271,7 +271,7 @@ def get_session_user(root: Path, token: str | None) -> dict[str, object] | None:
         return None
     init_platform_db(root)
     now = utc_now()
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect) as con:
         row = con.execute(
             """
             SELECT users.*

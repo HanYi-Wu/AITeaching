@@ -15,7 +15,9 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from solaire.web.auth_api import extract_session_token, require_platform_root
+from starlette.concurrency import run_in_threadpool
+from solaire.web.auth_api import extract_session_token
+from solaire.web.platform_db import default_platform_root
 from solaire.web.auth_service import get_session_user
 
 DEFAULT_ALLOWED_ORIGINS = (
@@ -179,7 +181,7 @@ def _authenticated_user(request: Request) -> dict[str, Any] | None:
     if not token:
         return None
     try:
-        return get_session_user(require_platform_root(), token)
+        return get_session_user(default_platform_root(), token)
     except Exception:
         return None
 
@@ -230,7 +232,7 @@ async def enforce_public_access(request: Request) -> JSONResponse | None:
     if path in PUBLIC_API_PATHS:
         return None
 
-    user = _authenticated_user(request)
+    user = await run_in_threadpool(_authenticated_user, request)
     if user is None:
         return _json_error(401, "Authentication required")
     request.state.platform_user = user

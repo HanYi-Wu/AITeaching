@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 
 import json
 from pathlib import Path
 from typing import Any
 
 from solaire.web.auth_service import utc_now
-from solaire.web.platform_db import connect
+from solaire.web.platform_db import connect, exam_db
 from solaire.web.papers.exam_timing import _ensure_attempt_can_collect
 from solaire.web.papers.snapshots import _load_attempt_question_payloads
 from solaire.web.papers.student_sessions import (
@@ -37,7 +36,7 @@ def save_student_answers(
     _validate_answer_batch(answers, {str(item.get("question_id")) for item in questions})
     now = utc_now()
     rows, cleared_question_ids = _prepare_answer_mutations(attempt_id, answers, now)
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect, write=True) as con:
         con.execute("BEGIN IMMEDIATE")
         locked_student = _student_for_user_in_connection(con, user)
         if str(locked_student["id"]) != str(student["id"]):

@@ -7,7 +7,8 @@ entry point delegates here so desktop and server launch commands stay stable.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
+import os
+from contextlib import asynccontextmanager, suppress, nullcontext
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,11 +28,19 @@ from solaire.web.routing import register_routes
 from solaire.web.management.update_discovery import ReleaseDiscovery
 from solaire.web.papers.deadline_worker import run_deadlines
 from solaire.web.management.operations import Measurements, periodic_backup
+from solaire.web.platform_db import default_platform_root, exam_pool
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     state.init_from_env()
+    with (exam_pool(default_platform_root()) if os.getenv("EH_EXAM_POOL") == "1" else nullcontext()):
+        async with _background_services(_app):
+            yield
+
+
+@asynccontextmanager
+async def _background_services(_app: FastAPI):
     worker = asyncio.create_task(_app.state.release_discovery.run())
     deadlines = asyncio.create_task(run_deadlines())
     backup = asyncio.create_task(periodic_backup())

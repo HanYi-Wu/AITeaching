@@ -292,6 +292,18 @@ def detect_extension(ext: ExtensionDef) -> dict[str, Any]:
     }
 
     if ext["id"] == "tesseract":
+        if os.getenv("EH_OCR_WORKER") == "1":
+            import httpx
+
+            try:
+                check = httpx.get("http://ocr:8100/health", timeout=2, trust_env=False)
+                remote = check.status_code == 200 and check.json().get("ready") is True
+            except (httpx.HTTPError, ValueError, AttributeError):
+                remote = False
+            out.update(ready=remote, ocr_ready=remote, executables=[], name="OCR · 独立容器",
+                       can_auto_install=False, install_mode="manual", install_command=None,
+                       install_hint="请在部署主机检查 OCR 容器及中文语言包。")
+            return out
         out["python_ocr_ready"] = _pytesseract_available()
         # Full OCR in app needs both engine and Python binding
         out["ocr_ready"] = ready and out["python_ocr_ready"]

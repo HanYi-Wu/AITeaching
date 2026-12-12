@@ -3,13 +3,23 @@ import json
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
-from solaire.web.platform_db import connect
+from solaire.web.platform_db import connect, exam_db
+from solaire.web.papers import presence_store
 from solaire.web.papers.student_sessions import _student_for_user_in_connection
 from solaire.web.papers.exam_timing import _parse_datetime
 
 
 def heartbeat(root, user, attempt_id):
-    with closing(connect(root)) as db, db:
+    if presence_store.enabled():
+        with exam_db(root, connect) as db:
+            student = _student_for_user_in_connection(db, user)
+            allowed = db.execute("""SELECT 1 FROM student_attempts sa JOIN exam_publications ep
+                ON sa.publication_id=ep.id WHERE sa.id=? AND sa.student_id=?
+                AND sa.status='in_progress' AND ep.status='published'""",
+                                 (attempt_id, student["id"])).fetchone()
+        if not allowed or presence_store.touch(attempt_id):
+            return
+    with exam_db(root, connect, write=True) as db:
         student = _student_for_user_in_connection(db, user)
         db.execute("""
             INSERT INTO exam_presence(attempt_id,seen_at)
@@ -23,7 +33,7 @@ def heartbeat(root, user, attempt_id):
 def monitor(root, user, publication_id):
     if user.get("role") != "teacher":
         raise PermissionError("仅任课教师可查看")
-    with closing(connect(root)) as db:
+    with exam_db(root, connect) as db:
         publication = db.execute("""
             SELECT ep.id FROM exam_publications ep JOIN paper_records pr ON ep.paper_id=pr.id
             WHERE ep.id=? AND ep.teacher_id=? AND pr.owner_teacher_id=? AND ep.status!='revoked'
@@ -39,6 +49,7 @@ def monitor(root, user, publication_id):
             LEFT JOIN exam_presence p ON p.attempt_id=sa.id
             WHERE sa.publication_id=? ORDER BY s.student_no
         """, (publication_id,)).fetchall()
+    live = presence_store.latest(r["id"] for r in rows if r["status"] == "in_progress") if presence_store.enabled() else {}
     now = datetime.now(UTC)
     items = []
     for row in rows:
@@ -47,10 +58,14 @@ def monitor(root, user, publication_id):
             item["status"] = "submitted"
         elif item["status"] == "in_progress":
             last = _parse_datetime(item["seen_at"] or item["started_at"])
+            newer = (live or {}).get(item["id"])
+            if newer and (not last or _parse_datetime(newer) > last):
+                last = _parse_datetime(newer)
+                item["seen_at"] = newer
             if not last or now - last > timedelta(seconds=75):
                 item["status"] = "silent"
         items.append(item)
-    return {"items": items, "checked_at": now.isoformat()}
+    return {"items": items, "checked_at": now.isoformat(), "presence_degraded": live is None}
 
 
 def compare_versions(root, user, paper_id, before, after):

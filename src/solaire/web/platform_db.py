@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
+from threading import Condition, Lock
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -469,7 +470,91 @@ def connect(root: Path) -> sqlite3.Connection:
     return con
 
 
+# Single-server Docker profile only. SQLite has one writer, so avoid letting
+# dozens of simultaneous saves block each other inside BEGIN IMMEDIATE.
+class _ExamConnections:
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = Lock()
+        self.read_ready = Condition(self.lock)
+        self.write_ready = Condition(self.lock)
+        self.closed = False
+        self.readers = []
+        self.writers = []
+
+    @contextmanager
+    def borrow(self, write: bool):
+        slots = self.writers if write else self.readers
+        ready = self.write_ready if write else self.read_ready
+        with ready:
+            if not ready.wait_for(lambda: self.closed or slots, timeout=15):
+                raise TimeoutError("Timed out waiting for an exam connection")
+            if self.closed:
+                raise RuntimeError("Exam pool is shutting down")
+            db = slots.pop()
+        try:
+            with db:
+                yield db
+        finally:
+            with ready:
+                if self.closed:
+                    db.close()
+                else:
+                    slots.append(db)
+                    ready.notify()
+
+    def close(self):
+        # Cancelled asyncio.to_thread callers can still have a transaction in progress.
+        with self.lock:
+            self.closed = True
+            self.read_ready.notify_all()
+            self.write_ready.notify_all()
+            for db in self.readers + self.writers:
+                db.close()
+
+
+_exam_pool: _ExamConnections | None = None
+
+
+@contextmanager
+def exam_pool(root: Path):
+    global _exam_pool
+    if _exam_pool is not None:
+        raise RuntimeError("An exam pool is already active")
+    init_platform_db(root)
+    pool = _ExamConnections(root)
+    try:
+        for i in range(5):
+            db = sqlite3.connect(platform_db_path(root), check_same_thread=False)
+            (pool.writers if not i else pool.readers).append(db)
+            if not i and db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise RuntimeError("Exam pool requires local storage with WAL support")
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA synchronous=FULL")
+        _exam_pool = pool
+        yield
+    finally:
+        _exam_pool = None
+        pool.close()
+
+
+@contextmanager
+def exam_db(root: Path, factory, *, write=False):
+    pool = _exam_pool
+    if pool is None or pool.root != root:
+        with closing(factory(root)) as db, db:
+            yield db
+        return
+    with pool.borrow(write) as db:
+        yield db
+
+
 def init_platform_db(root: Path) -> None:
+    # The pool is created only after migration, and requires an offline restart for upgrades.
+    pool = _exam_pool
+    if pool is not None and root == pool.root:
+        return
     with closing(connect(root)) as con, con:
         previous_version = int(con.execute("PRAGMA user_version").fetchone()[0])
         if previous_version == SCHEMA_VERSION:

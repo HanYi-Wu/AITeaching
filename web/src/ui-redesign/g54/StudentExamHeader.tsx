@@ -58,7 +58,7 @@ export function StudentExamHeader({
   return (
     <div className="mb-5 space-y-4" role="group" aria-label={`${title} · ${subject || "未分科"}答题状态`}>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 space-y-2.5">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center justify-center rounded-full bg-[var(--or-block)] px-3 py-1 text-xs font-semibold text-[var(--or-muted)]">
               已作答 {answeredCount} / {questionCount}
@@ -67,16 +67,21 @@ export function StudentExamHeader({
               {saveStatusText}
             </span>
           </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-or-block" role="progressbar"
+            aria-label="答题进度" aria-valuenow={answeredCount} aria-valuemax={questionCount || 1}>
+            <div className="h-full origin-left rounded-full bg-or-primary motion-safe:transition-transform motion-safe:duration-200"
+              style={{ transform: `scaleX(${Math.min(1, answeredCount / (questionCount || 1))})` }} />
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="or-g54-timer-pill" aria-label="剩余时间">
+        <div className="flex flex-wrap items-center gap-2.5 sm:max-w-[55%]">
+          <div className="or-g54-timer-pill" aria-label="剩余时间" data-urgent={remainingSeconds !== null && remainingSeconds <= 60}>
             <Clock className="h-4 w-4" />
             <span>{formatCountdown(remainingSeconds)}</span>
           </div>
           <div className="or-g54-proctor-pill">
             <AlertTriangle className="h-4 w-4 shrink-0 text-or-warning" />
-            <span>已记录切屏、复制粘贴、右键与退出全屏；选择答题图片不会计为切屏</span>
+            <span>切屏、复制粘贴、右键和退出全屏会被记录。选取答题图片不计切屏。</span>
           </div>
         </div>
       </div>

@@ -1,0 +1,37 @@
+# Optional: docker compose -f compose.yaml -f compose.mysql.yaml up -d --build
+services:
+  api:
+    networks: [database]
+    environment:
+      EH_PRESENCE_STORE: mysql
+    secrets: [presence_password]
+  mysql:
+    image: mysql:8.4
+    networks: [database]
+    restart: unless-stopped
+    command: ["--innodb-buffer-pool-size=64M", "--max-connections=50", "--performance-schema=OFF", "--skip-log-bin"]
+    environment:
+      MYSQL_DATABASE: originreach
+      MYSQL_USER: presence
+      MYSQL_PASSWORD_FILE: /run/secrets/presence_password
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+    secrets: [presence_password, mysql_root_password]
+    volumes:
+      - heartbeat-data:/var/lib/mysql
+      - ./deploy/docker/mysql.sql:/docker-entrypoint-initdb.d/10-presence.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$(cat /run/secrets/presence_password) mysql -h 127.0.0.1 -upresence -e 'SELECT 1 FROM originreach.presence LIMIT 1'"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 4
+networks:
+  database:
+    internal: true
+volumes:
+  heartbeat-data:
+secrets:
+  presence_password:
+    file: ./secrets/presence_password
+  mysql_root_password:
+    file: ./secrets/mysql_root_password

@@ -15,7 +15,7 @@ from typing import Any
 from solaire.web.auth_service import utc_now
 from solaire.web.papers.class_snapshots import freeze_attempt_class_memberships
 from solaire.web.papers.scoring import score_percent
-from solaire.web.platform_db import connect, init_platform_db, row_to_dict
+from solaire.web.platform_db import connect, exam_db, init_platform_db, row_to_dict
 from solaire.web.papers.exam_timing import (
     _publication_availability, _time_limit_exceeded, _remaining_seconds,
     _ensure_attempt_can_collect, _ensure_attempt_can_submit,
@@ -48,7 +48,7 @@ def _student_for_user(root: Path, user: dict[str, Any]) -> dict[str, Any]:
     if user.get("role") != "student":
         raise PermissionError("Student role required")
     init_platform_db(root)
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect) as con:
         return _student_for_user_in_connection(con, user)
 
 
@@ -56,7 +56,7 @@ def _student_and_attempt_for_user(root: Path, user: dict[str, Any], attempt_id: 
     if user.get("role") != "student":
         raise PermissionError("Student role required")
     init_platform_db(root)
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect) as con:
         student = _student_for_user_in_connection(con, user)
         attempt = _attempt_for_student_in_connection(con, attempt_id, str(student["id"]))
     return student, attempt
@@ -65,7 +65,7 @@ def _score_percent(score: object, max_score: object) -> float | None:
     return score_percent(score, max_score, legacy_zero_max=True)
 
 def _saved_answer_payloads(root: Path, attempt_id: str) -> list[dict[str, Any]]:
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect) as con:
         rows = con.execute(
             "SELECT question_id, answer_payload FROM student_answers WHERE attempt_id = ? ORDER BY responded_at, question_id",
             (attempt_id,),
@@ -87,7 +87,7 @@ def _saved_answer_payloads(root: Path, attempt_id: str) -> list[dict[str, Any]]:
     return saved
 
 def _ensure_assigned_attempt(root: Path, publication_id: str, student_id: str) -> dict[str, Any]:
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect, write=True) as con:
         publication = con.execute(
             """
             SELECT ep.*, pr.exam_id, pr.title AS paper_title, COALESCE(ep.subject, pr.subject) AS subject, pr.id AS paper_id
@@ -125,7 +125,7 @@ def _ensure_assigned_attempt(root: Path, publication_id: str, student_id: str) -
             ).fetchone()
             if fixed_assignment is None:
                 raise PermissionError("No personalized practice assigned for this student")
-        elif current_class_member:
+        elif current_class_member and assigned is None:
             attempt_id = _new_id()
             inserted = con.execute(
                 """
@@ -157,7 +157,7 @@ def _ensure_assigned_attempt(root: Path, publication_id: str, student_id: str) -
     return attempt
 
 def _attempt_for_student(root: Path, attempt_id: str, student_id: str) -> dict[str, Any]:
-    with closing(connect(root)) as con, con:
+    with exam_db(root, connect) as con:
         attempt = _attempt_for_student_in_connection(con, attempt_id, student_id)
     return attempt
 
@@ -307,7 +307,7 @@ def start_student_publication(
             _ensure_attempt_can_collect(attempt)
     now = utc_now()
     if str(attempt.get("status")) == "not_started":
-        with closing(connect(root)) as con, con:
+        with exam_db(root, connect, write=True) as con:
             con.execute(
                 "UPDATE student_attempts SET status = 'in_progress', started_at = ? WHERE id = ? AND status = 'not_started'",
                 (now, attempt["id"]),

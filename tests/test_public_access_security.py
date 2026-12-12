@@ -67,6 +67,28 @@ def test_public_mode_requires_session_for_core_api(
     assert response.status_code == 200
 
 
+def test_session_is_verified_once_per_request_and_revocation_is_immediate(tmp_path, monkeypatch):
+    from solaire.web import auth_api, public_access
+    from solaire.web.auth_service import revoke_session
+    client = _public_client(tmp_path, monkeypatch)
+    token = _bootstrap_admin(client)
+    calls = []
+    lookup = public_access.get_session_user
+
+    def verify(root, credential):
+        calls.append(root)
+        return lookup(root, credential)
+
+    monkeypatch.setattr(public_access, "get_session_user", verify)
+    monkeypatch.setattr(auth_api, "get_session_user", verify)
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+    assert len(calls) == 1
+    revoke_session(calls[0], token)
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    assert len(calls) == 2
+
+
 def test_public_mode_host_control_requires_admin_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

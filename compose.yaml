@@ -1,0 +1,65 @@
+name: originreach
+services:
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    ports:
+      - "${OR_BIND:-127.0.0.1}:${OR_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 20s
+      timeout: 4s
+      retries: 4
+  api:
+    build:
+      context: .
+      target: api
+    restart: unless-stopped
+    stop_grace_period: 60s
+    networks: [default, recognition]
+    volumes:
+      - app-data:/data
+    environment:
+      EH_DATA_ROOT: /data
+      SOLAIRE_USER_CONFIG_DIR: /data/config
+      SOLAIRE_PROJECT_ROOT: /data/workspace
+      SOLAIRE_BIND_PROJECT_FROM_ENV: "1"
+      SOLAIRE_PUBLIC_MODE: "1"
+      EH_EXAM_POOL: "1"
+      EH_OCR_WORKER: "1"
+      EH_UPDATE_CHECK_ENABLED: "0"
+      EH_DAILY_BACKUP: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 45s
+      retries: 4
+  ocr:
+    build:
+      context: .
+      target: ocr
+    networks: [recognition]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: ${OR_OCR_MEMORY:-384m}
+    cpus: ${OR_OCR_CPUS:-0.75}
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  recognition:
+    internal: true
+volumes:
+  app-data:

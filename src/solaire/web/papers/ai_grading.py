@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from solaire.web.papers.scoring import clamp_suggested_score
+from solaire.agent_layer.ocr import use_ocr_worker, worker_text
 from solaire.web.platform_db import connect
 
 OCR_SEMAPHORE = threading.BoundedSemaphore(2)
@@ -42,11 +43,13 @@ def clamp_score(value: object, max_score: float) -> float | None:
 def ocr_images(images: list[Any]) -> tuple[str, list[str]]:
     if not images:
         return "", []
-    try:
-        from PIL import Image
-        import pytesseract
-    except ImportError:
-        return "", ["OCR unavailable: missing Pillow or pytesseract"]
+    remote = use_ocr_worker()
+    if not remote:
+        try:
+            from PIL import Image
+            import pytesseract
+        except ImportError:
+            return "", ["OCR unavailable: missing Pillow or pytesseract"]
 
     texts: list[str] = []
     errors: list[str] = []
@@ -63,10 +66,13 @@ def ocr_images(images: list[Any]) -> tuple[str, list[str]]:
                     continue
                 raw = data_url.split(",", 1)[1] if "," in data_url else data_url
                 data = base64.b64decode(raw, validate=True)
-            with Image.open(io.BytesIO(data)) as img:
-                text = pytesseract.image_to_string(
-                    img, lang="chi_sim+eng", timeout=OCR_TIMEOUT_SECONDS
-                ).strip()
+            if remote:
+                text = worker_text(data)
+            else:
+                with Image.open(io.BytesIO(data)) as img:
+                    text = pytesseract.image_to_string(
+                        img, lang="chi_sim+eng", timeout=OCR_TIMEOUT_SECONDS
+                    ).strip()
         except (binascii.Error, OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as exc:
             errors.append(f"OCR image {index} failed: {exc}")
             continue
@@ -90,26 +96,30 @@ def ocr_attempt_scan_images(
     total_bytes = 0
     max_pages = 10
     max_bytes = 50 * 1024 * 1024
-    with limit, closing(connect(root)) as con, con:
-        cursor = con.execute(
-            """
-            SELECT file_size, content
-            FROM attempt_scan_images
-            WHERE attempt_id = ?
-            ORDER BY page_index
-            """,
-            (attempt_id,),
-        )
-        for page_number, row in enumerate(cursor, start=1):
+    with limit:
+        # Never hold a SQLite cursor/read transaction during an OCR subprocess or RPC.
+        with closing(connect(root)) as con:
+            pages = con.execute(
+                "SELECT id, length(content) AS bytes FROM attempt_scan_images "
+                "WHERE attempt_id=? ORDER BY page_index LIMIT ?", (attempt_id, max_pages+1),
+            ).fetchall()
+        for page_number, row in enumerate(pages, start=1):
             if page_number > max_pages:
                 errors.append(f"OCR 为控制资源占用仅处理前 {max_pages} 页，其余页面请教师人工查看")
                 break
-            page_size = int(row["file_size"] or 0)
+            page_size = row["bytes"]
             if total_bytes + page_size > max_bytes:
                 errors.append("OCR 为控制资源占用最多处理 50MB 图片，其余页面请教师人工查看")
                 break
             total_bytes += page_size
-            text, page_errors = run_ocr([{"content": bytes(row["content"])}])
+            with closing(connect(root)) as con:
+                page = con.execute("SELECT content FROM attempt_scan_images "
+                                   "WHERE id=? AND attempt_id=? AND length(content)=?",
+                                   (row["id"], attempt_id, page_size)).fetchone()
+            if not page:
+                return "", ["答卷图片已变化，请重新发起识别。"]
+            text, page_errors = run_ocr([{"content": page["content"]}])
+            del page
             if text:
                 texts.append(text)
             errors.extend(page_errors)

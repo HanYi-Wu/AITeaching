@@ -83,3 +83,4 @@ web_sample_project
 /web/public/pdfjs/
 /web/vitest-targeted.json
 /dist-offline/
+/secrets/

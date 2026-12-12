@@ -8,10 +8,10 @@ from typing import Any
 from fastapi import Request, Response
 from solaire.web import state
 from solaire.web.actor_scope import teacher_graph_root
-from solaire.web.auth_api import extract_session_token, require_platform_root
-from solaire.web.auth_service import get_session_user
+from starlette.concurrency import run_in_threadpool
+from solaire.web.auth_api import require_platform_root
 from solaire.web.management.audit import action_for_request, record_request_event
-from solaire.web.public_access import enforce_public_access
+from solaire.web.public_access import _authenticated_user, enforce_public_access
 from solaire.web.project_layout import ensure_project_layout
 
 _graph_request_user: contextvars.ContextVar[dict[str, Any] | None] = (
@@ -38,27 +38,20 @@ async def bind_request_context(request: Request, call_next):
     rejection = await enforce_public_access(request)
     if rejection is not None:
         return rejection
-    token = None
-    user: dict[str, Any] | None = None
+    user = getattr(request.state, "platform_user", None)
     platform_root: Path | None = None
-    if request.url.path.startswith("/api/"):
-        token = extract_session_token(
-            authorization=request.headers.get("authorization"),
-            x_solaire_session=request.headers.get("x-solaire-session"),
-        )
-        if token:
-            try:
-                platform_root = require_platform_root()
-                user = get_session_user(platform_root, token)
-            except Exception:
-                user = None
+    if user is None and request.url.path.startswith("/api/") and (
+        request.headers.get("authorization") or request.headers.get("x-solaire-session")
+    ):
+        user = await run_in_threadpool(_authenticated_user, request)
+        request.state.platform_user = user
     ctx_token = _graph_request_user.set(
         user if request.url.path.startswith("/api/graph") else None
     )
     from solaire.common.actor_context import actor
 
-    actor_token = actor.set(user or getattr(request.state, "platform_user", None))
-    operation_user = user or getattr(request.state, "platform_user", None)
+    actor_token = actor.set(user)
+    operation_user = user
     response = None
     try:
         try:

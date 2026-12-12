@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Header, HTTPException, Depends
+from fastapi import APIRouter, Header, HTTPException, Depends, Request
 from pydantic import BaseModel, Field
 
 from solaire.web import state
@@ -69,12 +69,16 @@ def extract_session_token(
 
 
 def current_platform_user(
+    request: Request,
     authorization: Annotated[str | None, Header()] = None,
     x_solaire_session: Annotated[str | None, Header(alias="X-Solaire-Session")] = None,
 ) -> dict[str, Any]:
-    root = require_platform_root()
+    # Reuse only this request's verified principal. A new request must recheck revocation.
+    verified = getattr(request.state, "platform_user", None)
+    if verified is not None:
+        return dict(verified)
     token = extract_session_token(authorization=authorization, x_solaire_session=x_solaire_session)
-    user = get_session_user(root, token)
+    user = get_session_user(default_platform_root(), token)
     if user is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     return user
@@ -162,20 +166,16 @@ def auth_login(body: LoginBody) -> dict[str, Any]:
 
 @router.get("/auth/me")
 def auth_me_route(
-    authorization: Annotated[str | None, Header()] = None,
-    x_solaire_session: Annotated[str | None, Header(alias="X-Solaire-Session")] = None,
+    user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
     root = require_platform_root()
-    user = current_platform_user(authorization=authorization, x_solaire_session=x_solaire_session)
     return {"user": _with_management_permissions(root, user)}
 
 
 @router.get("/auth/profile")
 def auth_profile_get(
-    authorization: Annotated[str | None, Header()] = None,
-    x_solaire_session: Annotated[str | None, Header(alias="X-Solaire-Session")] = None,
+    user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
-    user = current_platform_user(authorization=authorization, x_solaire_session=x_solaire_session)
     root = require_platform_root()
     return {"profile": _with_management_permissions(root, get_user_profile(root, str(user["id"])))}
 
@@ -183,10 +183,8 @@ def auth_profile_get(
 @router.patch("/auth/profile")
 def auth_profile_update(
     body: ProfileUpdateBody,
-    authorization: Annotated[str | None, Header()] = None,
-    x_solaire_session: Annotated[str | None, Header(alias="X-Solaire-Session")] = None,
+    user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
-    user = current_platform_user(authorization=authorization, x_solaire_session=x_solaire_session)
     try:
         profile = update_user_profile(
             require_platform_root(),
@@ -234,20 +232,16 @@ def _update_account_credentials(
 @router.patch("/auth/account")
 def auth_account_update(
     body: StudentAccountUpdateBody,
-    authorization: Annotated[str | None, Header()] = None,
-    x_solaire_session: Annotated[str | None, Header(alias="X-Solaire-Session")] = None,
+    user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
-    user = current_platform_user(authorization=authorization, x_solaire_session=x_solaire_session)
     return _update_account_credentials(body, user)
 
 
 @router.patch("/student/account")
 def student_account_update(
     body: StudentAccountUpdateBody,
-    authorization: Annotated[str | None, Header()] = None,
-    x_solaire_session: Annotated[str | None, Header(alias="X-Solaire-Session")] = None,
+    user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
-    user = current_platform_user(authorization=authorization, x_solaire_session=x_solaire_session)
     if user.get("role") != "student":
         raise HTTPException(status_code=403, detail="Student role required")
     return _update_account_credentials(body, user)
