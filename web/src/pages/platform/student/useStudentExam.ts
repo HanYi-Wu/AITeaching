@@ -110,6 +110,7 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   const [imageAnswers, setImageAnswers] = useState<Record<string, StudentAnswerImage[]>>({});
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
+  const [lastSync, setLastSync] = useState<number | null>(null);
   const [submitReviewOpen, setSubmitReviewOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [textConflicts, setTextConflicts] = useState<Record<string, string>>({});
@@ -131,7 +132,7 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   const answersUrlRef = useRef<string | null>(null);
   const remainingBaselineRef = useRef<number | null>(null);
   const submitInFlightRef = useRef(false);
-  const autoSubmitTriggeredRef = useRef(false);
+  const retryAfterRef = useRef(0);
   const answerRevisionRef = useRef(0);
   const draftSaveInFlightRef = useRef(false);
   const rhythmRef = useRef<ReturnType<typeof createAnswerRhythm> | null>(null);
@@ -273,7 +274,8 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
     setSubmitReviewOpen(false);
     setSubmitting(false);
     answerRevisionRef.current = 0;
-    autoSubmitTriggeredRef.current = false;
+    retryAfterRef.current = 0;
+    setLastSync(null);
     startedAtRef.current = Date.now();
     remainingBaselineRef.current = data.attempt.remaining_seconds ?? null;
     setRemainingSeconds(data.attempt.remaining_seconds ?? null);
@@ -626,6 +628,7 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       if (!isCurrent()) { markUncertain(); return; }
       if (submitInFlightRef.current) return;
       confirmTextSave(localSave);
+      setLastSync(Date.now());
       await confirmImageSave(localImageSave);
       if (isCurrent() && !submitInFlightRef.current) {
         if (forced && answerRevisionRef.current === revision) {
@@ -742,7 +745,10 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       startedAtRef.current = null;
       await onSubmitted(retained ? "试卷已提交；未确认的本机作答仍保留，可在下方查看。" : "试卷已提交");
     } catch (error) {
-      if (isCurrent()) onMessage(error instanceof Error ? error.message : String(error));
+      if (isCurrent()) {
+        retryAfterRef.current = Date.now() + 15_000;
+        onMessage(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       if (lifecycle === lifecycleRef.current) {
         setSubmitting(false);
@@ -820,19 +826,25 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
 
   useEffect(() => {
     const limitMinutes = Number(activeAttempt?.time_limit_minutes || 0);
-    if (!activeAttempt || activeAttempt.status !== "in_progress" || limitMinutes <= 0) return;
+    if (!activeAttempt || activeAttempt.status !== "in_progress" || (limitMinutes <= 0 && activeAttempt.remaining_seconds == null)) return;
     const tick = () => {
       const elapsed = startedAtRef.current ? Math.floor((Date.now() - startedAtRef.current) / 1000) : 0;
       const next = Math.max(0, Number(remainingBaselineRef.current ?? limitMinutes * 60) - elapsed);
       setRemainingSeconds(next);
-      if (next <= 0 && !autoSubmitTriggeredRef.current && !submitInFlightRef.current) {
-        autoSubmitTriggeredRef.current = true;
+      if (next <= 0 && Date.now() >= retryAfterRef.current && !submitInFlightRef.current && navigator.onLine !== false) {
         void submitActiveAttempt();
       }
     };
+    const resume = () => { retryAfterRef.current = 0; tick(); };
+    window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", tick);
     tick();
     const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", tick);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeAttempt?.id, activeAttempt?.status, activeAttempt?.time_limit_minutes]);
 
@@ -863,12 +875,19 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   }, []);
 
   useEffect(() => {
-    if (!activeAttempt || activeAttempt.status !== "in_progress") return;
-    const timer = window.setInterval(() => {
-      if (saveStatus !== "dirty" || draftSaveInFlightRef.current || submitInFlightRef.current || pendingImageWorkRef.current.length) return;
+    if (!activeAttempt || activeAttempt.status !== "in_progress" || !["dirty", "error"].includes(saveStatus)) return;
+    const flush = () => {
+      if (navigator.onLine === false || draftSaveInFlightRef.current || submitInFlightRef.current || pendingImageWorkRef.current.length) return;
       void saveActiveDraft(false);
-    }, 30_000);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(flush, saveStatus === "error" ? 15_000 : 5_000);
+    const nearDeadline = window.setInterval(() => {
+      if (remainingBaselineRef.current == null || !startedAtRef.current || saveStatus !== "dirty") return;
+      const left = remainingBaselineRef.current - (Date.now() - startedAtRef.current) / 1000;
+      if (left > 0 && left < 6) flush();
+    }, 750);
+    window.addEventListener("online", flush);
+    return () => { window.clearInterval(nearDeadline); window.clearInterval(timer); window.removeEventListener("online", flush); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeAttempt?.id, activeAttempt?.status, saveStatus]);
 
@@ -883,6 +902,7 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
     imageAnswers: accountStateMatches ? imageAnswers : {},
     remainingSeconds: accountStateMatches ? remainingSeconds : null,
     saveStatus: accountStateMatches ? saveStatus : "saved",
+    lastSync: accountStateMatches ? lastSync : null,
     answeredCount: accountStateMatches ? answeredCount : 0,
     submitReviewOpen: accountStateMatches && submitReviewOpen,
     setSubmitReviewOpen,

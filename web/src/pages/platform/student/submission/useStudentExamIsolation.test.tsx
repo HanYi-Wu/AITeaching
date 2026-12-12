@@ -34,6 +34,31 @@ function deferred<T>() {
 }
 
 describe("student save and submission isolation", () => {
+  it("retries an unconfirmed deadline submission after reconnect without a personal limit", async () => {
+    const onSubmitted = vi.fn();
+    mocks.submit.mockRejectedValueOnce(new TypeError("offline"));
+    const { result } = renderHook(() => useStudentExam({ user, onMessage: vi.fn(), onSubmitted }));
+    const data = start("deadline");
+    data.attempt.remaining_seconds = 0;
+    await act(async () => { await result.current.open(data); });
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(onSubmitted).toHaveBeenCalledTimes(1);
+    expect(mocks.submit).toHaveBeenCalledTimes(2);
+  });
+
+  it("resyncs an errored draft when the connection returns", async () => {
+    const { result } = renderHook(() => useStudentExam({ user, onMessage: vi.fn(), onSubmitted: vi.fn() }));
+    await act(async () => { await result.current.open(start("retry")); });
+    act(() => result.current.setAnswer("q2", "C"));
+    mocks.save.mockRejectedValueOnce(new TypeError("offline"));
+    await act(async () => { await result.current.saveActiveDraft(false); });
+    expect(result.current.saveStatus).toBe("error");
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(result.current.saveStatus).toBe("saved");
+    expect(result.current.lastSync).toBeTruthy();
+  });
+
   beforeEach(() => {
     localStorage.clear(); vi.clearAllMocks();
     mocks.restoreImages.mockImplementation(async (_scope, images) => ({ images, conflicts: {}, restored: false, issue: null }));

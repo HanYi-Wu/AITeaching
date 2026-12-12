@@ -107,13 +107,18 @@ export function StudentExamPanel({
           imageDraftStored={imageDraftStored}
         />
 
+        {remainingSeconds === 0 ? <p role="status" className="my-3 text-sm text-or-error">已到收卷时间，按服务器已保存的答案结算。正在尝试确认交卷结果，断网时请保留此页面。</p>
+          : <p className="my-2 text-xs text-or-muted" role="status">
+            {exam.lastSync ? "上次同步 " + new Date(exam.lastSync).toLocaleTimeString() : ""}
+            {saveStatus === "error" ? " 同步失败，联网后自动重试。" : ""}
+          </p>}
         <StudentQuestionNav
           questions={questions}
           answers={answers}
           imageAnswers={imageAnswers}
         />
 
-        <div className="space-y-5">
+        <fieldset className="min-w-0 space-y-5" disabled={remainingSeconds === 0}>
           {questions.map((question, index) => (
             <ExamQuestion
               key={question.question_id}
@@ -131,13 +136,13 @@ export function StudentExamPanel({
               onFileDialogClose={exam.onFileDialogClose}
             />
           ))}
-        </div>
+        </fieldset>
 
         <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end border-t border-[var(--or-outline)] pt-5">
           <button
             type="button"
             data-testid="student-save-draft"
-            disabled={saveStatus === "saving" || submitting}
+            disabled={saveStatus === "saving" || submitting || remainingSeconds === 0}
             onClick={() => void exam.saveActiveDraft()}
             className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--or-outline)] bg-[var(--or-card)] px-5 py-2.5 text-sm font-semibold text-[var(--or-text)] hover:bg-[var(--or-page)] disabled:opacity-60 transition-colors sm:w-auto"
           >

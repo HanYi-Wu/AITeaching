@@ -605,13 +605,12 @@ def test_student_resumes_saved_answers_and_personalized_questions_are_scored(
             "UPDATE student_attempts SET started_at = ? WHERE id = ?",
             (server_started_at, attempt_id),
         )
-        con.execute("DELETE FROM student_answers WHERE attempt_id = ?", (attempt_id,))
 
     expired_listing = web_client.get("/api/student/papers", headers=student_headers)
     assert expired_listing.status_code == 200
     expired_paper = next(item for item in expired_listing.json()["papers"] if item["attempt_id"] == attempt_id)
     assert expired_paper["status"] == "in_progress"
-    assert expired_paper["can_answer"] is True
+    assert expired_paper["can_answer"] is False
     assert expired_paper["remaining_seconds"] == 0
 
     expired_resume = web_client.post(
@@ -625,11 +624,12 @@ def test_student_resumes_saved_answers_and_personalized_questions_are_scored(
         f"/api/student/attempts/{attempt_id}/submit",
         json={
             "time_spent_seconds": 12,
-            "answers": [{"question_id": "adaptive/student/q1", "answer": "B"}],
+            "answers": [{"question_id": "adaptive/student/q1", "answer": "A"}],
         },
         headers=student_headers,
     )
     assert submitted.status_code == 200
+    assert submitted.json()["attempt"]["submitted_answers_accepted"] is False
     assert submitted.json()["attempt"]["score"] == 6.0
     assert submitted.json()["attempt"]["max_score"] == 6.0
     assert submitted.json()["attempt"]["time_spent_seconds"] == 60

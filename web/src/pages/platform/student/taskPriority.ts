@@ -7,7 +7,7 @@ function deadline(value?: string | null) {
 
 export function prioritizeStudentTasks(papers: readonly StudentPaperRecord[]): StudentPaperRecord[] {
   const rank = (paper: StudentPaperRecord) => paper.can_answer === false ? 2 : paper.status === "in_progress" ? 0 : 1;
-  return papers.filter((paper) => !["submitted", "completed"].includes(paper.status)).sort((left, right) => {
+  return papers.filter((paper) => !paper.expired && !["submitted", "completed"].includes(paper.status)).sort((left, right) => {
     const order = rank(left) - rank(right);
     if (order) return order;
     const leftDeadline = deadline(left.end_at), rightDeadline = deadline(right.end_at);

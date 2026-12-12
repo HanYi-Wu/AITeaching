@@ -25,18 +25,21 @@ from solaire.web.request_context import bind_request_context
 from solaire.web.result_service import ResultServiceAdapter
 from solaire.web.routing import register_routes
 from solaire.web.management.update_discovery import ReleaseDiscovery
+from solaire.web.papers.deadline_worker import run_deadlines
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     state.init_from_env()
     worker = asyncio.create_task(_app.state.release_discovery.run())
+    deadlines = asyncio.create_task(run_deadlines())
     try:
         yield
     finally:
-        worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker
+        for task in (worker, deadlines):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 def create_app() -> FastAPI:

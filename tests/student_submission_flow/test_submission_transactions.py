@@ -139,9 +139,35 @@ def test_timeout_submit_time_spent_clamped(opened_student_attempt):
         user=user,
         answers=[{"question_id": "math/q1", "answer": "A"}],
     )
-    assert result["submitted_answers_accepted"] is True
+    assert result["submitted_answers_accepted"] is False
+    assert result["score"] == 0
     # time_spent_seconds must be clamped to 60 * 60 = 3600
     assert result["time_spent_seconds"] == 3600
+
+
+def test_server_seals_only_saved_work_at_publication_close(opened_student_attempt):
+    from solaire.web.papers.deadline_worker import seal_due
+    from solaire.web.papers.exam_timing import _remaining_seconds
+    from datetime import UTC, datetime, timedelta
+
+    _, attempt_id, _, project = opened_student_attempt
+    root = default_platform_root()
+    user = _db_user("student")
+    now = datetime.now(UTC)
+    for minutes in (0, 45):
+        assert 299 <= _remaining_seconds(dict(started_at=now.isoformat(), time_limit_minutes=minutes,
+            end_at=(now + timedelta(minutes=5)).isoformat())) <= 300
+    student_service.save_student_answers(root, project, attempt_id=attempt_id, user=user,
+        answers=[{"question_id": "math/q1", "answer": "A"}])
+    with connect(root) as db:
+        db.execute("UPDATE exam_publications SET end_at=? WHERE id=(SELECT publication_id FROM student_attempts WHERE id=?)",
+                   ((now - timedelta(seconds=1)).isoformat(), attempt_id))
+    assert seal_due(root, project) == 1
+    assert seal_due(root, project) == 0
+    result = student_service.submit_student_attempt(root, project, attempt_id=attempt_id, user=user,
+        answers=[{"question_id": "math/q1", "answer": "B"}])
+    assert result["score"] == 5
+    assert not result["submitted_answers_accepted"]
 
 
 def test_blank_answers_auto_release_scored_zero(web_client, opened_student_attempt):

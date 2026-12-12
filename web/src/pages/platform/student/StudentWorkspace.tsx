@@ -95,6 +95,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
     [papers],
   );
   const nextTask = pendingPapers.find((paper) => paper.can_answer !== false) ?? null;
+  const overdue = papers.filter(paper => paper.expired && !["submitted", "completed"].includes(paper.status));
   const latestResult = results.find((result) => result.score_percent != null) ?? null;
   const mustChangePassword = Boolean(profile.must_change_password);
   const shouldRefreshResults = activeView === "results" && results.length > 0;
@@ -643,6 +644,10 @@ export function StudentWorkspace({ user, onLogout }: Props) {
                   暂无待答试卷
                 </p>
               ) : null}
+              {overdue.length > 0 && <details className="rounded-xl border p-4 text-sm">
+                <summary className="cursor-pointer">已截止 · {overdue.length} 份</summary>
+                {overdue.map(paper => <p key={paper.publication_id} className="mt-2">{paper.title} · {paper.status === "in_progress" ? "待确认收卷" : "未参加"}</p>)}
+              </details>}
             </div>
           </section>
         ) : null}
@@ -780,7 +785,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="break-words text-base font-semibold text-[var(--or-text)]">{result.title}</p>
-                        <p className="mt-1 text-xs text-[var(--or-muted)]">{formatSubjectLabel(result.subject, "未分科")}</p>
+                        <p className="mt-1 text-xs text-[var(--or-muted)]">{formatSubjectLabel(result.subject, "未分科")} · {result.recipient_scope === "student" ? "个人练习" : "班级试卷"}</p>
                       </div>
                       <span className="or-g54-pill bg-[var(--or-block)] text-[var(--or-text)] text-xs font-semibold px-3 py-1">
                         {result.show_results ? `${result.score_percent ?? "-"}%` : "待教师批改"}

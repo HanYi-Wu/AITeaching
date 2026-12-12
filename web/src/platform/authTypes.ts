@@ -500,6 +500,7 @@ export type StudentPaperRecord = {
   time_limit_minutes?: number | null;
   can_answer?: boolean;
   remaining_seconds?: number | null;
+  expired?: boolean;
   practice_metadata?: {
     kind?: "wrong_questions" | "reinforcement" | string;
     source_count?: number;

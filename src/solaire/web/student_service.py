@@ -23,7 +23,7 @@ from solaire.web.papers.answer_batches import (
 from solaire.web.papers.exam_timing import (
     _parse_datetime, _publication_availability, _publication_datetime,
     _time_limit_exceeded, _remaining_seconds, _ensure_attempt_can_collect,
-    _ensure_attempt_can_submit,
+    _ensure_attempt_can_submit, attempt_deadline,
 )
 from solaire.web.papers.student_sessions import (
     _new_id, _student_for_user, _student_for_user_in_connection, _student_and_attempt_for_user, _score_percent, _saved_answer_payloads,
@@ -210,6 +210,7 @@ def submit_student_attempt(
     user: dict[str, Any],
     time_spent_seconds: int | None = None,
     answers: list[dict[str, Any]] | None = None,
+    expired_only: bool = False,
 ) -> dict[str, Any]:
     student, attempt = _student_and_attempt_for_user(root, user, attempt_id)
     if str(attempt.get("status")) == "submitted":
@@ -240,7 +241,13 @@ def submit_student_attempt(
         if str(attempt.get("status")) == "submitted":
             return {**_attempt_payload(attempt), "submitted_answers_accepted": False}
         _ensure_attempt_can_submit(attempt)
-        if answers is not None:
+        expired = _time_limit_exceeded(attempt)
+        if expired_only and not expired:
+            raise ValueError("Deadline changed")
+        now = utc_now()
+        if expired:
+            now = attempt_deadline(attempt).isoformat()
+        if answers is not None and not expired:
             _write_answer_mutations(con, attempt_id, submitted_rows, cleared_question_ids)
         answer_rows = con.execute(
             "SELECT question_id, answer_payload FROM student_answers WHERE attempt_id = ?",
@@ -311,7 +318,7 @@ def submit_student_attempt(
             con.execute('UPDATE student_attempts SET grading_completed_at = ?, grading_completed_by = ? WHERE id = ?',
                         (now, None, attempt_id))
         final_attempt = _attempt_for_student_in_connection(con, attempt_id, str(student["id"]))
-    return {**_attempt_payload(final_attempt), "submitted_answers_accepted": True}
+    return {**_attempt_payload(final_attempt), "submitted_answers_accepted": not expired}
 
 
 def _load_student_answers_for_attempts(
@@ -343,7 +350,7 @@ def list_student_results(root: Path, project_root: Path, user: dict[str, Any]) -
         rows = con.execute(
             """
             SELECT sa.*, ep.title, ep.description, ep.status AS publication_status, ep.show_results_immediately,
-                   ep.submission_mode, ep.max_screen_switches, ep.start_at, ep.end_at, ep.time_limit_minutes,
+                   ep.submission_mode, ep.recipient_scope, ep.max_screen_switches, ep.start_at, ep.end_at, ep.time_limit_minutes,
                    pr.exam_id, COALESCE(ep.subject, pr.subject) AS subject, pr.id AS paper_id, pr.title AS paper_title,
                    COALESCE((SELECT COUNT(*) FROM proctor_events pe WHERE pe.attempt_id = sa.id AND pe.event_type = 'visibility_hidden'), 0) AS screen_switch_count,
                    COALESCE((SELECT SUM(duration_ms) FROM proctor_events pe WHERE pe.attempt_id = sa.id), 0) AS screen_switch_duration_ms

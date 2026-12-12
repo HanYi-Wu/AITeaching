@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
+from math import ceil
 from typing import Any
 
 
@@ -45,23 +46,27 @@ def _publication_datetime(value: object) -> datetime | None:
         parsed = parsed.replace(tzinfo=timezone(timedelta(hours=8)))
     return parsed.astimezone(UTC)
 
+def attempt_deadline(row: dict[str, Any]) -> datetime | None:
+    end = _publication_datetime(row.get("end_at"))
+    started = _parse_datetime(row.get("started_at"))
+    minutes = int(row.get("time_limit_minutes") or 0)
+    if started and minutes > 0:
+        personal = started + timedelta(minutes=minutes)
+        return min(end, personal) if end else personal
+    return end
+
+
 def _time_limit_exceeded(row: dict[str, Any]) -> bool:
-    limit_minutes = int(row.get("time_limit_minutes") or 0)
-    if limit_minutes <= 0:
-        return False
-    started_at = _parse_datetime(row.get("started_at"))
-    if started_at is None:
-        return False
-    return datetime.now(UTC) > started_at + timedelta(minutes=limit_minutes)
+    deadline = attempt_deadline(row)
+    return deadline is not None and datetime.now(UTC) >= deadline
 
 def _remaining_seconds(row: dict[str, Any]) -> int | None:
-    limit_minutes = int(row.get("time_limit_minutes") or 0)
-    if limit_minutes <= 0:
-        return None
-    started_at = _parse_datetime(row.get("started_at"))
-    if started_at is None:
-        return limit_minutes * 60
-    return max(0, int((started_at + timedelta(minutes=limit_minutes) - datetime.now(UTC)).total_seconds()))
+    deadline = attempt_deadline(row)
+    remaining = max(0, ceil((deadline - datetime.now(UTC)).total_seconds())) if deadline else None
+    minutes = int(row.get("time_limit_minutes") or 0)
+    if minutes > 0 and not row.get("started_at"):
+        return min(minutes * 60, remaining) if remaining is not None else minutes * 60
+    return remaining
 
 def _ensure_attempt_can_collect(row: dict[str, Any]) -> None:
     can_answer, reason = _publication_availability(row)
@@ -71,6 +76,9 @@ def _ensure_attempt_can_collect(row: dict[str, Any]) -> None:
         raise ValueError("Time limit exceeded")
 
 def _ensure_attempt_can_submit(row: dict[str, Any]) -> None:
+    # A timed-out session may be sealed, but never accept new edits.
+    if row.get("publication_status") == "published" and row.get("status") == "in_progress" and _time_limit_exceeded(row):
+        return
     can_submit, reason = _publication_availability(row)
     if not can_submit:
         raise ValueError(reason or "Publication is not open")

@@ -204,8 +204,8 @@ def _attempt_payload(row: dict[str, Any]) -> dict[str, Any]:
         "start_at": row.get("start_at"),
         "end_at": row.get("end_at"),
         "time_limit_minutes": int(row["time_limit_minutes"]) if row.get("time_limit_minutes") is not None else None,
-        "can_answer": _publication_availability(row)[0]
-        and (not _time_limit_exceeded(row) or str(row.get("status")) == "in_progress"),
+        "can_answer": _publication_availability(row)[0] and not _time_limit_exceeded(row),
+        "expired": _time_limit_exceeded(row) or row.get("publication_status") == "closed",
         "remaining_seconds": _remaining_seconds(row),
     }
     if row.get("practice_metadata_json"):
@@ -284,7 +284,7 @@ def start_student_publication(
     if str(attempt.get("status")) == "not_started":
         with closing(connect(root)) as con, con:
             con.execute(
-                "UPDATE student_attempts SET status = 'in_progress', started_at = ? WHERE id = ?",
+                "UPDATE student_attempts SET status = 'in_progress', started_at = ? WHERE id = ? AND status = 'not_started'",
                 (now, attempt["id"]),
             )
         attempt = _attempt_for_student(root, str(attempt["id"]), str(student["id"]))
