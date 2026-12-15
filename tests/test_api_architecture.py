@@ -33,6 +33,14 @@ def _assert_legacy_contract(expected, actual, location="contract", *, properties
         }
         if not properties_map:
             for key in constraints & actual.keys():
+                # FastAPI >=0.168 emits "format": "binary" alongside contentMediaType=application/octet-stream on UploadFile.
+                if (
+                    key == "format"
+                    and actual.get("format") == "binary"
+                    and expected.get("type") == "string"
+                    and expected.get("contentMediaType") == "application/octet-stream"
+                ):
+                    continue
                 assert key in expected, f"{location}.{key}: new legacy constraint"
         for key, value in expected.items():
             assert key in actual, f"{location}.{key}: missing legacy contract"
@@ -108,6 +116,19 @@ def test_legacy_contract_guard_allows_only_optional_new_parameters():
     new["parameters"][0]["required"] = True
     with pytest.raises(AssertionError):
         _assert_legacy_contract(old, new)
+
+
+def test_legacy_contract_guard_allows_binary_format_only_on_octet_stream_upload():
+    old = {"properties": {"files": {"items": {"type": "string", "contentMediaType": "application/octet-stream"}}}}
+    new = deepcopy(old)
+    new["properties"]["files"]["items"]["format"] = "binary"
+    _assert_legacy_contract(old, new)
+
+    plain = {"properties": {"code": {"type": "string"}}}
+    plain_with_format = deepcopy(plain)
+    plain_with_format["properties"]["code"]["format"] = "binary"
+    with pytest.raises(AssertionError):
+        _assert_legacy_contract(plain, plain_with_format)
 
 
 def test_factory_has_independent_routes_and_openapi_caches():
