@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from solaire.web import classroom_pressure
 from solaire.agent_layer.llm.router import load_llm_settings
 from solaire.web.paper_service import _paper_attempt_row, find_paper_submissions, suggest_ai_grades_for_attempt
 from solaire.web.papers.visibility import ensure_paper_access
@@ -148,6 +149,11 @@ class AiPregradeTaskService:
             for item in attempts:
                 if budget <= 0:
                     break
+                if classroom_pressure.busy():
+                    update("running", "优先保存学生答卷，等待课堂高峰结束", processed / len(attempts))
+                    if not classroom_pressure.yield_to_students():
+                        update("failed", "课堂高峰，预批改已暂停", error={"detail": classroom_pressure.BUSY})
+                        return
                 aid = str(item["attempt_id"])
                 with closing(connect(self.root)) as con, con:
                     user, _ = verify(con)

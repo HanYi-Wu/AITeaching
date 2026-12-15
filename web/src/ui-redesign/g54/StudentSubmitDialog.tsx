@@ -1,8 +1,10 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { StudentExamController } from "../../pages/platform/student/useStudentExam";
 import * as Dialog from "@radix-ui/react-dialog";
 import { formatCountdown } from "../../pages/platform/student/useStudentExam";
 
 interface StudentSubmitDialogProps {
+  progress?: StudentExamController["submission"];
   open: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -13,7 +15,35 @@ interface StudentSubmitDialogProps {
   saveStatus: "saved" | "dirty" | "saving" | "error" | "restored";
 }
 
+export function SubmissionProgress({ data }: { data: NonNullable<StudentExamController["submission"]> }) {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(performance.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  const time = Math.max(0, now - data.since);
+  const elapsed = Math.max(0, now - data.started);
+  const count = data.images - data.remaining;
+  const label = data.step === "prepare" ? "正在整理作答"
+    : data.step === "sync" ? data.images ? `同步图片 · 已确认 ${count}/${data.images} 题` : "核对草稿版本"
+    : data.step === "confirm" ? "正在保存并等待交卷回执" : "已收到交卷回执";
+  const remaining = data.step === "sync" && count && data.remaining ? time * data.remaining / count
+    : data.step === "confirm" && data.estimate ? data.estimate - time : null;
+  const hint = remaining == null ? (data.step === "confirm" ? "近期样本不足，暂无法预计" : "正在估算") : remaining > 0
+    ? `${data.step === "sync" ? "图片同步" : "回执"}预计还需约 ${Math.ceil(remaining / 1000)} 秒`
+    : "已超过近期用时，仍在等待回执";
+  return <div className="mt-4 rounded-2xl border border-[var(--or-outline)] p-4 text-sm">
+    <div role="status" className="font-semibold">{label}</div>
+    <progress className="my-2 h-2 w-full accent-[var(--or-primary)]" aria-label="交卷进度"
+      max={data.images + 2} value={data.step === "done" ? data.images + 2 :
+        data.step === "confirm" ? data.images + 1 : data.step === "sync" ? count : 0} />
+    <div className="text-[var(--or-muted)]">已用 {(elapsed / 1000).toFixed(1)} 秒
+      {data.step !== "done" && <> · {hint}<br />收到回执前请勿关闭页面。</>}</div>
+  </div>;
+}
+
 export function StudentSubmitDialog({
+  progress,
   open,
   onClose,
   onConfirm,
@@ -71,10 +101,10 @@ export function StudentSubmitDialog({
           }}
         >
           <Dialog.Title className="text-xl font-semibold tracking-tight text-[var(--or-text)]">
-            提交前确认
+            {submitting ? "正在交卷" : "提交前确认"}
           </Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-[var(--or-muted)]">
-            提交后不能撤回，请核对答题进度。
+            {submitting ? "请等待服务器确认。" : "提交后不能撤回，请核对答题进度。"}
           </Dialog.Description>
 
           <div className="mt-5 grid grid-cols-2 gap-3">
@@ -106,6 +136,7 @@ export function StudentSubmitDialog({
             </div>
           </div>
 
+          {submitting && progress ? <SubmissionProgress data={progress} /> :
           <dl className="mt-4 space-y-2.5 rounded-2xl border border-[var(--or-outline)] bg-[color-mix(in_srgb,var(--or-page)_40%,transparent)] p-4 text-sm">
             <div className="flex items-center justify-between gap-3">
               <dt className="text-[var(--or-muted)]">草稿状态</dt>
@@ -117,9 +148,9 @@ export function StudentSubmitDialog({
                 {formatCountdown(remainingSeconds)}
               </dd>
             </div>
-          </dl>
+          </dl>}
 
-          {unansweredCount > 0 ? (
+          {!submitting && unansweredCount > 0 ? (
             <p className="mt-4 text-sm font-medium text-or-warning">
               还有未答题，建议返回检查后再提交。
             </p>

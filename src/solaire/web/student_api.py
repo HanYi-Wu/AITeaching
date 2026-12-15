@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import deque
+from concurrent.futures import Future
+from contextvars import copy_context
 import sqlite3
 import hashlib
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from solaire.web import state
+from solaire.web.platform_db import commit_exam, run_exam_group
 from solaire.web.papers import classroom
 from solaire.web.auth_api import current_platform_user, require_platform_root
 from solaire.web.project_layout import ensure_project_layout
@@ -28,9 +34,9 @@ router = APIRouter()
 
 
 @router.post("/student/attempts/{attempt_id}/heartbeat")
-def heartbeat(attempt_id: str, user: Annotated[dict, Depends(current_platform_user)]):
+def heartbeat(request: Request, attempt_id: str, user: Annotated[dict, Depends(current_platform_user)]):
     classroom.heartbeat(require_platform_root(), user, attempt_id)
-    return {"ok": True}
+    return {"ok": True, "submit_estimate_ms": request.app.state.measurements.submit_estimate()}
 
 
 @router.get("/student/mistakes")
@@ -50,10 +56,13 @@ class StudentAnswerIn(BaseModel):
 
 
 class StudentAnswersBody(BaseModel):
+    base_revision: int | None = Field(default=None, ge=0)
     answers: list[StudentAnswerIn] = Field(default_factory=list, max_length=200)
 
 
 class StudentSubmitBody(BaseModel):
+    expired_only: bool = False
+    base_revision: int | None = Field(default=None, ge=0)
     time_spent_seconds: int | None = Field(default=None, ge=0)
     answers: list[StudentAnswerIn] | None = Field(default=None, max_length=200)
 
@@ -71,6 +80,9 @@ def _content_root():
 
 
 def _raise_api_error(exc: Exception) -> None:
+    from solaire.web.papers.draft_versions import DraftConflict
+    if isinstance(exc, DraftConflict):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if isinstance(exc, PermissionError):
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     if isinstance(exc, FileNotFoundError):
@@ -100,37 +112,146 @@ def student_papers(user: Annotated[dict[str, Any], Depends(current_platform_user
 
 @router.post("/student/publications/{publication_id}/start")
 def student_publication_start(
+    request: Request,
     publication_id: str,
     user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
     root = require_platform_root()
     project_root = _content_root()
     try:
-        return start_student_publication(root, project_root, publication_id=publication_id, user=user)
+        result = start_student_publication(root, project_root, publication_id=publication_id, user=user)
+        result["attempt"]["atomic_text_submit"] = True
+        result["attempt"]["submit_estimate_ms"] = request.app.state.measurements.submit_estimate()
+        return result
     except (PermissionError, FileNotFoundError, ValueError, sqlite3.IntegrityError) as e:
         _raise_api_error(e)
     raise RuntimeError("unreachable")
 
 
+class ExamWrites:
+    def __init__(self):
+        self.pending = deque()
+        self.lock = asyncio.Lock()
+        self.running = set()
+
+    async def _dispatch(self, batch):
+        try:
+            await run_in_threadpool(run_exam_group, batch)
+        except Exception as exc:
+            for _, _, _, result in batch:
+                if not result.done():
+                    result.set_exception(exc)
+
+    async def execute(self, operation, args):
+        # Only small, already validated bodies. Keep uploads out of this queue.
+        if len(self.pending) >= 256:
+            raise HTTPException(503, "正在集中收卷，请稍后重试", headers={"Retry-After": "2"})
+        result = Future()
+        job = (copy_context(), operation, args, result)
+        self.pending.append(job)
+        try:
+            async with self.lock:
+                while not result.done() and self.pending:
+                    if job not in self.pending:
+                        break
+                    if len(self.pending) == 1:
+                        await asyncio.sleep(.004)
+                    batch = [self.pending.popleft() for _ in range(min(16, len(self.pending)))]
+                    # A disconnect by the first caller cannot cancel the other
+                    # students' writes once a batch has left the queue.
+                    task = asyncio.create_task(self._dispatch(batch))
+                    self.running.add(task)
+                    task.add_done_callback(self.running.discard)
+                    await asyncio.shield(task)
+            if result.done():
+                return result.result()
+            return await asyncio.shield(asyncio.wrap_future(result))
+        finally:
+            if not result.done() and job in self.pending:
+                self.pending.remove(job)
+
+
+async def _write_exam(request, operation, *args):
+    writer = getattr(request.app.state, "exam_writes", None)
+    size = request.headers.get("content-length", "")
+    if writer is None or not size.isdecimal() or int(size) > 64 * 1024:
+        return await run_in_threadpool(operation, *args)
+    try:
+        return await writer.execute(operation, args)
+    except (PermissionError, FileNotFoundError, ValueError, sqlite3.IntegrityError) as exc:
+        _raise_api_error(exc)
+
+
 @router.post("/student/attempts/{attempt_id}/answers")
-def student_attempt_answers(
+async def student_attempt_answers(
+    request: Request,
     attempt_id: str,
     body: StudentAnswersBody,
     user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
+    return await _write_exam(request, _save_draft, attempt_id, body, user)
+
+
+def _save_draft(attempt_id: str, body: StudentAnswersBody, user: dict[str, Any], *, commit=commit_exam):
     root = require_platform_root()
     project_root = _content_root()
     try:
         return save_student_answers(
             root,
             project_root,
+            commit=commit,
             attempt_id=attempt_id,
             user=user,
             answers=[item.model_dump(mode="json") for item in body.answers],
+            base_revision=body.base_revision,
         )
     except (PermissionError, FileNotFoundError, ValueError, sqlite3.IntegrityError) as e:
         _raise_api_error(e)
     raise RuntimeError("unreachable")
+
+
+@router.post("/student/attempts/{attempt_id}/answer-images")
+def upload_answer_images(
+    attempt_id: str,
+    user: Annotated[dict[str, Any], Depends(current_platform_user)],
+    question_id: Annotated[str, Form(min_length=1)],
+    base_revision: Annotated[int, Form(ge=0)],
+    files: Annotated[list[UploadFile], File()],
+    answer: Annotated[str, Form(max_length=100_000)] = "",
+) -> dict[str, Any]:
+    """Binary on the wire, the same atomic question mutation and stored format as JSON."""
+    import base64
+    from PIL import Image
+    from solaire.web.papers.answer_batches import MAX_IMAGES_PER_ANSWER, MAX_IMAGE_DATA_URL_LENGTH
+
+    if not 1 <= len(files) <= MAX_IMAGES_PER_ANSWER:
+        raise HTTPException(413, "每题最多上传 10 张图片")
+    remaining = 14_500_000
+    images = []
+    for upload in files:
+        limit = min(remaining, (MAX_IMAGE_DATA_URL_LENGTH - 48) * 3 // 4)
+        raw = upload.file.read(limit + 1)
+        if len(raw) > limit:
+            raise HTTPException(413, "图片过大，请压缩后重试")
+        remaining -= len(raw)
+        try:
+            upload.file.seek(0)
+            with Image.open(upload.file) as image:
+                mime = Image.MIME.get(image.format)
+                if mime not in {"image/jpeg", "image/png", "image/webp"} or image.width * image.height > 24_000_000:
+                    raise ValueError
+                image.verify()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise HTTPException(422, "图片无效或尺寸过大，请转换为较小的 JPG、PNG 或 WebP。") from exc
+        images.append({"name": (upload.filename or "image")[:255], "mime_type": mime,
+                       "data_url": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")})
+    try:
+        return save_student_answers(require_platform_root(), _content_root(), attempt_id=attempt_id, user=user,
+                                    base_revision=base_revision,
+                                    answers=[{"question_id": question_id, "answer": answer, "images": images}])
+    except (PermissionError, FileNotFoundError, ValueError, sqlite3.IntegrityError) as exc:
+        _raise_api_error(exc)
+        raise
 
 
 @router.post("/student/attempts/{attempt_id}/proctor-events")
@@ -155,25 +276,33 @@ def student_attempt_proctor_event(
 
 
 @router.post("/student/attempts/{attempt_id}/submit")
-def student_attempt_submit(
+async def student_attempt_submit(
+    request: Request,
     attempt_id: str,
     body: StudentSubmitBody,
     user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
+    return {"attempt": await _write_exam(request, _seal_draft, attempt_id, body, user)}
+
+
+def _seal_draft(attempt_id: str, body: StudentSubmitBody, user: dict[str, Any], *, commit=commit_exam):
     root = require_platform_root()
     project_root = _content_root()
     try:
         attempt = submit_student_attempt(
             root,
             project_root,
+            commit=commit,
             attempt_id=attempt_id,
             user=user,
             time_spent_seconds=body.time_spent_seconds,
+            expired_only=body.expired_only,
             answers=[item.model_dump(mode="json") for item in body.answers] if body.answers is not None else None,
+            base_revision=body.base_revision,
         )
     except (PermissionError, FileNotFoundError, ValueError, sqlite3.IntegrityError) as e:
         _raise_api_error(e)
-    return {"attempt": attempt}
+    return attempt
 
 
 @router.get("/student/results")

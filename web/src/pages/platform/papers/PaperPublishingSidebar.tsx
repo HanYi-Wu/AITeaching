@@ -7,6 +7,7 @@ import { buildQuery, platformRequest } from "../../../platform/platformRequest";
 import { G51Pill, G51EmptyState, G51Panel } from "../../../ui-redesign/g51/PaperUiComponents";
 
 type Props = {
+  onReview?: (id: string) => void;
   publishPanel: ReactNode;
   showPublishPanel?: boolean;
   showRecords?: boolean;
@@ -44,6 +45,7 @@ const PublicationWindowBadge = memo(function PublicationWindowBadge({ label, var
 });
 
 const PublicationCard = memo(function PublicationCard({
+  onReview,
   publication,
   label,
   pauseBusy,
@@ -51,6 +53,7 @@ const PublicationCard = memo(function PublicationCard({
   onTogglePause,
   onRevoke,
 }: {
+  onReview?: Props["onReview"];
   publication: PaperPublicationRecord;
   label: WindowLabel;
   pauseBusy: boolean;
@@ -107,12 +110,12 @@ const PublicationCard = memo(function PublicationCard({
           取消发布
         </button>
       </div>
-      {monitor && publication.status !== "revoked" && <LiveMonitor key={publication.id} publication={publication.id} />}
+      {monitor && publication.status !== "revoked" && <LiveMonitor key={publication.id} publication={publication.id} onReview={onReview} />}
     </article>
   );
 });
 
-function PublicationRecords({ publications, clock, busy, onTogglePause, onRevoke }: Pick<Props, "publications" | "clock" | "busy" | "onTogglePause" | "onRevoke">) {
+function PublicationRecords({ publications, clock, busy, onTogglePause, onRevoke, onReview }: Omit<Props, "publishPanel">) {
   const [internalClock, setInternalClock] = useState(() => Date.now());
   const now = clock ?? internalClock;
   const labels = labelsAt(publications, now);
@@ -165,6 +168,7 @@ function PublicationRecords({ publications, clock, busy, onTogglePause, onRevoke
           revokeBusy={busy === `revoke:${publication.id}`}
           onTogglePause={dispatchTogglePause}
           onRevoke={dispatchRevoke}
+          onReview={onReview}
         />
       ))}
       {publications.length === 0 ? <G51EmptyState message="暂无发布记录" /> : null}
@@ -201,6 +205,7 @@ function VersionCompare({records}: {records: PaperPublicationRecord[]}) {
 }
 
 export function PaperPublishingSidebar({
+  onReview,
   publishPanel,
   showPublishPanel = true,
   showRecords = true,
@@ -221,7 +226,7 @@ export function PaperPublishingSidebar({
       {showRecords ? (
         <G51Panel title="发布记录" icon={<History className="h-5 w-5 text-[var(--or-on-container)]" />}>
           {publications.length > 1 && <VersionCompare key={publications.map(p => p.id).join(":")} records={publications} />}
-          <PublicationRecords publications={publications} clock={clock} busy={busy} onTogglePause={onTogglePause} onRevoke={onRevoke} />
+          <PublicationRecords publications={publications} clock={clock} busy={busy} onTogglePause={onTogglePause} onRevoke={onRevoke} onReview={onReview} />
         </G51Panel>
       ) : null}
     </section>

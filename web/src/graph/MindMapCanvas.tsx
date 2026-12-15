@@ -35,6 +35,8 @@ import { useTranslation } from "react-i18next";
 import { Plus, Link as LinkIcon, RefreshCw, X } from "lucide-react";
 import { cn } from "../lib/utils";
 import { buildFlowAriaLabelConfig } from "./flowAriaLabels";
+import { separateRelations } from "./relationLanes";
+import { CircleChordEdge } from "./CircleChordEdge";
 import {
   layoutMindMapPositions,
   MIND_MAP_NODE_H as NODE_H,
@@ -304,8 +306,11 @@ function sameShallowStyle(left: unknown, right: unknown) {
   return aKeys.every((key) => a[key] === b[key]);
 }
 
+const mindMapEdgeTypes = { circleChord: CircleChordEdge };
+
 function sameEdgeProjection(previous: Edge, next: Edge) {
   return previous.id === next.id &&
+    previous.data?.lane === next.data?.lane &&
     previous.source === next.source &&
     previous.target === next.target &&
     previous.sourceHandle === next.sourceHandle &&
@@ -562,7 +567,7 @@ export function MindMapCanvas({
   );
 
   const projectedEdges = useMemo(
-    () => [...graphTopology.treeEdges, ...crossReferenceEdges],
+    () => separateRelations([...graphTopology.treeEdges, ...crossReferenceEdges], true),
     [graphTopology, crossReferenceEdges],
   );
 
@@ -868,6 +873,7 @@ export function MindMapCanvas({
           ariaLabelConfig={ariaLabelConfig}
           nodes={nodes}
           edges={edges}
+          edgeTypes={mindMapEdgeTypes}
           deleteKeyCode={null}
           onInit={(inst) => { rfRef.current = inst; }}
           onNodesChange={onNodesChange}

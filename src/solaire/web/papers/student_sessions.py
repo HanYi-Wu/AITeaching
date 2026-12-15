@@ -65,7 +65,15 @@ def _score_percent(score: object, max_score: object) -> float | None:
     return score_percent(score, max_score, legacy_zero_max=True)
 
 def _saved_answer_payloads(root: Path, attempt_id: str) -> list[dict[str, Any]]:
+    return _draft_snapshot(root, attempt_id)[1]
+
+
+def _draft_snapshot(root: Path, attempt_id: str) -> tuple[int, list[dict[str, Any]]]:
+    from solaire.web.papers.draft_versions import head
+
     with exam_db(root, connect) as con:
+        con.execute("BEGIN")
+        revision, _ = head(con, attempt_id)
         rows = con.execute(
             "SELECT question_id, answer_payload FROM student_answers WHERE attempt_id = ? ORDER BY responded_at, question_id",
             (attempt_id,),
@@ -84,7 +92,7 @@ def _saved_answer_payloads(root: Path, attempt_id: str) -> list[dict[str, Any]]:
                 "images": images if isinstance(images, list) else [],
             }
         )
-    return saved
+    return revision, saved
 
 def _ensure_assigned_attempt(root: Path, publication_id: str, student_id: str) -> dict[str, Any]:
     with exam_db(root, connect, write=True) as con:
@@ -325,8 +333,9 @@ def start_student_publication(
     attempt_payload = _attempt_payload(attempt)
     attempt_payload["snapshot_version"] = public_snapshot_identity(public_questions)
     attempt_payload["project_scope"] = project_scope_identity(project_root)
+    attempt_payload["draft_revision"], saved = _draft_snapshot(root, str(attempt["id"]))
     return {
         "attempt": attempt_payload,
         "questions": public_questions,
-        "saved_answers": _saved_answer_payloads(root, str(attempt["id"])),
+        "saved_answers": saved,
     }

@@ -22,6 +22,7 @@ import {
   updateStudentAccount,
   type PlatformUser,
   type StudentPaperRecord,
+  type StudentAttemptRecord,
   type StudentResultRecord,
 } from "../../../platform/auth";
 import { loadSessionToken } from "../../../platform/session";
@@ -138,13 +139,21 @@ export function StudentWorkspace({ user, onLogout }: Props) {
     }
   }, [user.id]);
 
-  const onExamSubmitted = useCallback(async (submissionMessage: string) => {
-    const epoch = navigationEpochRef.current;
-    await refresh();
-    if (epoch !== navigationEpochRef.current) return;
+  const onExamSubmitted = useCallback((submissionMessage: string, receipt?: StudentAttemptRecord) => {
+    if (accountIdRef.current !== user.id) return;
+    // Only the authenticated receipt is authoritative. The regular versioned
+    // refresh fills in analysis later, without two extra GETs per student at hand-in.
+    if (receipt?.status === "submitted" && receipt.publication_id && receipt.id && receipt.title) {
+      setPapers(rows => rows.filter(row => row.publication_id !== receipt.publication_id));
+      setResults(rows => [{ ...receipt, attempt_id: receipt.id, summary_only: true, answers: [] },
+        ...rows.filter(row => row.attempt_id !== receipt.id)]);
+      setResultPage(0);
+    } else {
+      void refresh();
+    }
     setMessage(submissionMessage);
     setActiveView("results");
-  }, [refresh]);
+  }, [refresh, user.id]);
   const exam = useStudentExam({ user, onMessage: setMessage, onSubmitted: onExamSubmitted });
 
   useEffect(() => {

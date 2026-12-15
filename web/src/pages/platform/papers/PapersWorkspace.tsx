@@ -408,6 +408,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
   }>({ ownerKey: "", submissions: [] });
   const [selectedGradingAttemptId, setSelectedGradingAttemptId] = useState("");
   const [pinnedQuestion, setPinnedQuestion] = useState("");
+  const stopBatch = useRef(false);
   const gradingCursor = useRef("");
   const [submissionMode, setSubmissionMode] = useState<PaperSubmissionMode>("online");
   const [maxScreenSwitches, setMaxScreenSwitches] = useState(0);
@@ -1428,7 +1429,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
     popup.print();
   }
 
-  async function loadSelectedSubmissions() {
+  async function loadSelectedSubmissions(reviewId?: string) {
     if (!selectedPaper || !accountProfileReady) return;
     submissionScopeReloadPendingRef.current = false;
     const targetPaperId = selectedPaper.paper_id;
@@ -1447,6 +1448,16 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
         paperFolderScopeRef.current === paperFolderScopeKey &&
         gradingRequests.isCurrentRefresh(gradingRefresh)
       ) {
+        if (reviewId) {
+          if (!result.submissions.some(row => row.attempt_id === reviewId && row.status === "submitted")) {
+            setMessage("未找到这份已提交的答卷，请刷新发布记录。");
+            return;
+          }
+          setPinnedQuestion("");
+          setPaperDetailView("grading");
+          setMobileTab("detail");
+          if (detailScrollRootRef.current) detailScrollRootRef.current.scrollTop = 0;
+        }
         const sources = result.submissions.flatMap((submission) =>
           submission.answers.map((answer) => ({
             key: gradeKey(submission.attempt_id, answer.question_id),
@@ -1467,6 +1478,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
           (key, field) => refreshableFields.get(key)?.[field] ?? true,
         ));
         setSelectedGradingAttemptId((current) => {
+          if (reviewId) return reviewId;
           if (result.submissions.some((item) => item.attempt_id === current)) return current;
           return (
             result.submissions.find((item) => item.status === "submitted" && item.answers.length > 0)?.attempt_id ??
@@ -1738,7 +1750,16 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
       })
       .filter((item) => item.questionIds.length > 0);
     const plannedQuestionCount = batchPlan.reduce((total, item) => total + item.questionIds.length, 0);
-    if (!window.confirm(`将为 ${batchPlan.length} 份答卷的 ${plannedQuestionCount} 道题生成 AI 建议（本次最多 50 题），是否继续？`)) return;
+    const summary = batchPlan.map(({submission, questionIds}) => {
+      const student = [submission.student_name, submission.student_no].filter(Boolean).join(" · ") || "未命名学生";
+      const titles = questionIds.map(id => {
+        const row = submission.answers.find(a => a.question_id === id);
+        return (row?.header || row?.content || id).replace(/\s+/g, " ").slice(0, 24);
+      });
+      return student + "：" + titles.join("、");
+    }).join("\n");
+    if (!window.confirm(`为以下 ${batchPlan.length} 份答卷、${plannedQuestionCount} 道题生成 AI 建议？\n${summary}\n只处理待批改题，不发布成绩。可在每份答卷结束后停止。`)) return;
+    stopBatch.current = false;
     const gradingAiRequest = gradingRequests.beginAiRequest(batchPlan.flatMap(({ submission, questionIds }) =>
       questionIds.map((questionId) => gradeKey(submission.attempt_id, questionId)),
     ));
@@ -1753,12 +1774,14 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
     let fullyFilteredSuggestionCount = 0;
     try {
       for (const { submission, questionIds } of batchPlan) {
-        if (!gradingRequests.isCurrentAiBatch(gradingAiRequest)) break;
+        if (stopBatch.current || !gradingRequests.isCurrentAiBatch(gradingAiRequest)) break;
+        setMessage(`正在处理第 ${completed.length + failed + 1} / ${batchPlan.length} 份答卷。`);
         try {
           const result = await suggestAiGradesForAttempt(selectedPaper.paper_id, submission.attempt_id, questionIds);
           completed.push({ attemptId: submission.attempt_id, suggestions: result.suggestions });
-        } catch {
+        } catch (error) {
           failed += 1;
+          if (error instanceof Error && "status" in error && error.status === 503) stopBatch.current = true;
         }
       }
       const acceptedSuggestions: AcceptedAiSuggestion[] = completed.flatMap(({ attemptId, suggestions }) =>
@@ -1824,7 +1847,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
         const message = acceptedSuggestions.length === 0 && fullyFilteredSuggestionCount > 0
           ? `AI 批量预批改结果已过期，当前批改内容未被覆盖${failed ? `，${failed} 份处理失败` : ""}。`
           : `AI 批量预批改完成：生成 ${generatedCount} 条建议，${retryableCount} 题可重试${filteredNotice}${failed ? `，${failed} 份处理失败` : ""}。请教师逐题复核。`;
-        setMessage(message);
+        setMessage(stopBatch.current ? `已停止，完成 ${completed.length} 份，失败 ${failed} 份。再次预批改只处理仍待批改的题目。` : message);
       }
     } finally {
       if (gradingRequests.isCurrentAiOperation(gradingAiRequest)) {
@@ -2410,6 +2433,7 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
                         busy={busy}
                         onTogglePause={togglePublicationPause}
                         onRevoke={revokePublication}
+                        onReview={id => void loadSelectedSubmissions(id)}
                       />
                     </Suspense>
                     {!detailMountStages.publicationHistory ? <PaperPublicationHistoryPlaceholder publications={publications} /> : null}
@@ -2477,6 +2501,10 @@ export function PapersWorkspace({ openTarget, onOpenTargetConsumed, onOpenAnalys
                     submissionsBusy={submissionsBusy}
                     storageWarning={gradingDraftStorageWarning.ownerKey === gradingOwnerKey && gradingDraftStorageWarning.visible}
                     onBatch={() => void suggestLoadedPendingGrades()}
+                    onStopBatch={() => {
+                      stopBatch.current = true;
+                      setMessage("正在完成当前答卷，不再开始下一份。");
+                    }}
                     onReload={() => void loadSelectedSubmissions()}
                     onSelectSubmission={setSelectedGradingAttemptId}
                     question={focusedQuestion}

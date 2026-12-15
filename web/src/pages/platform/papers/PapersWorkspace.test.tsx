@@ -1152,6 +1152,27 @@ describe("PapersWorkspace", () => {
     expect(await screen.findByText("已生成 1 条 AI 预批改建议；忽略了 1 个过期字段；0 题仍待处理，请教师复核后保存。")).toBeInTheDocument();
   });
 
+  it("previews recipients and can stop a batch after the active submission", async () => {
+    const first = deferred<{suggestions: []}>();
+    const submissions = ["one", "two"].map(id => ({
+      attempt_id: id, publication_id: "pub1", student_name: id, status: "submitted",
+      answers: [{question_id: "q1", header: "第1题", grading_status: "pending"}],
+    }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    mocks.listPlatformPapers.mockResolvedValue({papers: [{...offlinePaper, delivery_mode: "online"}]});
+    mocks.listPaperSubmissions.mockResolvedValue({submissions});
+    mocks.suggestAiGradesForAttempt.mockReturnValueOnce(first.promise);
+    render(<PapersWorkspace/>);
+    await userEvent.click(await screen.findByTestId("paper-tab-grading"));
+    await userEvent.click(await screen.findByTestId("paper-ai-grade-batch"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("two：第1题"));
+    await userEvent.click(await screen.findByText("本份结束后停止"));
+    await act(async () => { first.resolve({suggestions: []}); await first.promise; });
+    expect(mocks.suggestAiGradesForAttempt).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/已停止，完成 1 份/)).toBeInTheDocument();
+    confirm.mockRestore();
+  });
+
   it("filters stale results from the batch AI path while keeping unaffected answers", async () => {
     const firstAi = deferred<{ suggestions: Array<{ question_id: string; suggested_score: number; feedback: string; status: string }> }>();
     const secondAi = deferred<{ suggestions: Array<{ question_id: string; suggested_score: number; feedback: string; status: string }> }>();

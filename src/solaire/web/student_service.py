@@ -5,6 +5,8 @@ from __future__ import annotations
 from contextlib import closing
 import json
 import re
+import sqlite3
+from itertools import chain
 from datetime import UTC, datetime
 from pathlib import Path
 from collections.abc import Sequence
@@ -18,7 +20,7 @@ from solaire.web.papers.scoring import (
 from solaire.web.papers.answer_batches import (
     MAX_ANSWERS_PER_REQUEST, MAX_ANSWER_TEXT_LENGTH, MAX_IMAGES_PER_ANSWER,
     MAX_IMAGE_DATA_URL_LENGTH, MAX_ANSWER_BATCH_BYTES,
-    save_student_answers, _prepare_answer_mutations, _validate_answer_batch, _write_answer_mutations,
+    save_student_answers, _prepare_answer_mutations, _validate_answer_batch, _apply_delta,
 )
 from solaire.web.papers.exam_timing import (
     _parse_datetime, _publication_availability, _publication_datetime,
@@ -35,7 +37,7 @@ from solaire.web.papers.snapshots import (
     _normalize_exam_question_refs, _load_exam_question_payloads,
     _is_placeholder_question, _load_attempt_question_payloads, public_snapshot_identity,
 )
-from solaire.web.platform_db import connect, exam_db, init_platform_db, row_to_dict
+from solaire.web.platform_db import commit_exam, connect, init_platform_db, row_to_dict
 from solaire.common.answer_logic import PREFIX as ANSWER_LOGIC_PREFIX, matches as matches_answer_logic, decode as decode_answer_logic, valid_choice_key
 
 
@@ -202,6 +204,24 @@ def record_student_proctor_event(
     return event
 
 
+def _save_scores(con, attempt_id, scores):
+    if sqlite3.sqlite_version_info < (3, 33, 0) or len(scores) < 4:
+        con.executemany(
+            "UPDATE student_answers SET is_correct=?, score=?, grading_status=? WHERE attempt_id=? AND question_id=?",
+            [(correct, score, status, attempt_id, qid) for qid, correct, score, status in scores],
+        )
+        return
+    for offset in range(0, len(scores), 100):
+        chunk = scores[offset:offset + 100]
+        values = ",".join(["(?,?,?,?)"] * len(chunk))
+        con.execute(
+            f"""WITH grades(qid, correct, points, state) AS (VALUES {values})
+                UPDATE student_answers AS a SET is_correct=g.correct, score=g.points, grading_status=g.state
+                FROM grades AS g WHERE a.attempt_id=? AND a.question_id=g.qid""",
+            (*chain.from_iterable(chunk), attempt_id),
+        )
+
+
 def submit_student_attempt(
     root: Path,
     project_root: Path,
@@ -211,6 +231,8 @@ def submit_student_attempt(
     time_spent_seconds: int | None = None,
     answers: list[dict[str, Any]] | None = None,
     expired_only: bool = False,
+    base_revision: int | None = None,
+    commit=commit_exam,
 ) -> dict[str, Any]:
     student, attempt = _student_and_attempt_for_user(root, user, attempt_id)
     if str(attempt.get("status")) == "submitted":
@@ -232,8 +254,9 @@ def submit_student_attempt(
 
     now = utc_now()
     submitted_rows, cleared_question_ids = _prepare_answer_mutations(attempt_id, answers or [], now)
-    with exam_db(root, connect, write=True) as con:
-        con.execute("BEGIN IMMEDIATE")
+    delta = answers
+
+    def finalize(con):
         locked_student = _student_for_user_in_connection(con, user)
         if str(locked_student["id"]) != str(student["id"]):
             raise PermissionError("No permission for this attempt")
@@ -247,8 +270,11 @@ def submit_student_attempt(
         now = utc_now()
         if expired:
             now = attempt_deadline(attempt).isoformat()
-        if answers is not None and not expired:
-            _write_answer_mutations(con, attempt_id, submitted_rows, cleared_question_ids)
+        if not expired:
+            from solaire.web.papers import draft_versions
+            draft_versions.check(con, attempt_id, base_revision)
+        if delta and not expired:
+            _apply_delta(con, attempt_id, base_revision, delta, submitted_rows, cleared_question_ids, now)
         answer_rows = con.execute(
             "SELECT question_id, answer_payload FROM student_answers WHERE attempt_id = ?",
             (attempt_id,),
@@ -289,11 +315,8 @@ def submit_student_attempt(
             if score is not None:
                 total += score
                 scored_any = True
-            score_updates.append((is_correct, score, "auto_scored" if score is not None else "pending", attempt_id, qid))
-        con.executemany(
-            "UPDATE student_answers SET is_correct = ?, score = ?, grading_status = ? WHERE attempt_id = ? AND question_id = ?",
-            score_updates,
-        )
+            score_updates.append((qid, is_correct, score, "auto_scored" if score is not None else "pending"))
+        _save_scores(con, attempt_id, score_updates)
         submitted_at = _parse_datetime(now) or datetime.now(UTC)
         started_at = _parse_datetime(attempt.get("started_at"))
         if started_at is None:
@@ -304,21 +327,21 @@ def submit_student_attempt(
             if time_limit_seconds:
                 authoritative_time_spent = min(authoritative_time_spent, time_limit_seconds)
         final_score: float | None = rounded_total([total]) if scored_any or auto_release else None
-        if not attempt.get("started_at"):
-            con.execute("UPDATE student_attempts SET started_at = ? WHERE id = ?", (now, attempt_id))
         con.execute(
             """
             UPDATE student_attempts
-            SET status = 'submitted', submitted_at = ?, score = ?, max_score = ?, time_spent_seconds = ?
+            SET status = 'submitted', submitted_at = ?, score = ?, max_score = ?, time_spent_seconds = ?,
+                started_at = COALESCE(NULLIF(started_at, ''), ?),
+                grading_completed_at = CASE WHEN ? THEN ? ELSE grading_completed_at END,
+                grading_completed_by = CASE WHEN ? THEN NULL ELSE grading_completed_by END
             WHERE id = ?
             """,
-            (now, final_score, max_score, authoritative_time_spent, attempt_id),
+            (now, final_score, max_score, authoritative_time_spent, now, auto_release, now, auto_release, attempt_id),
         )
-        if auto_release:
-            con.execute('UPDATE student_attempts SET grading_completed_at = ?, grading_completed_by = ? WHERE id = ?',
-                        (now, None, attempt_id))
         final_attempt = _attempt_for_student_in_connection(con, attempt_id, str(student["id"]))
-    return {**_attempt_payload(final_attempt), "submitted_answers_accepted": not expired}
+        return {**_attempt_payload(final_attempt), "submitted_answers_accepted": not expired}
+
+    return commit(root, connect, finalize)
 
 
 def _load_student_answers_for_attempts(

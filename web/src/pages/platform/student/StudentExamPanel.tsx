@@ -1,4 +1,5 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { ExamImageContext, examImageCache } from "../../../components/ResourceImage";
 import { platformRequest } from "../../../platform/platformRequest";
 import type { StudentAnswerImage, StudentQuestionRecord } from "../../../platform/auth";
 import { Save, Send } from "lucide-react";
@@ -60,18 +61,46 @@ export function StudentExamPanel({
 }) {
   const exam = controller;
   const [flagged, setFlagged] = useState<string[]>([]);
+  useEffect(() => setFlagged([]), [controller.activeAttempt?.id]);
   useEffect(() => {
     const attempt = controller.activeAttempt;
     if (attempt?.status !== "in_progress") return;
     const controllerStop = new AbortController();
-    const ping = () => {
-      if (navigator.onLine !== false) void platformRequest("/api/student/attempts/" + encodeURIComponent(attempt.id) + "/heartbeat",
-        {method: "POST", signal: controllerStop.signal}).catch(() => {});
+    let timer = 0;
+    let failures = 0;
+    let pending = false;
+    const ping = async () => {
+      if (pending || controllerStop.signal.aborted) return;
+      clearTimeout(timer);
+      pending = true;
+      const timeout = new AbortController();
+      const cancel = () => timeout.abort();
+      controllerStop.signal.addEventListener("abort", cancel);
+      const limit = window.setTimeout(cancel, 8000);
+      try {
+        if (navigator.onLine !== false) {
+          const reply = await platformRequest<{ submit_estimate_ms?: number | null }>(
+            "/api/student/attempts/" + encodeURIComponent(attempt.id) + "/heartbeat",
+            {method: "POST", signal: timeout.signal});
+          if (!controllerStop.signal.aborted && reply?.submit_estimate_ms !== undefined)
+            controller.refreshEstimate(attempt.id, reply.submit_estimate_ms);
+        }
+        failures = 0;
+      } catch { failures++; }
+      finally {
+        pending = false;
+        clearTimeout(limit);
+        controllerStop.signal.removeEventListener("abort", cancel);
+        if (!controllerStop.signal.aborted) {
+          const delay = failures ? Math.min(40_000, 5000 * 2 ** failures) : 22_000;
+          timer = window.setTimeout(ping, delay + Math.random() * 5000);
+        }
+      }
     };
-    ping();
-    const interval = window.setInterval(ping, 25000);
-    return () => { controllerStop.abort(); window.clearInterval(interval); };
-  }, [controller.activeAttempt?.id, controller.activeAttempt?.status]);
+    void ping();
+    window.addEventListener("online", ping);
+    return () => { controllerStop.abort(); clearTimeout(timer); window.removeEventListener("online", ping); };
+  }, [controller.activeAttempt?.id, controller.activeAttempt?.status, controller.refreshEstimate]);
   const {
     activeAttempt,
     questions,
@@ -91,6 +120,7 @@ export function StudentExamPanel({
     imageConflicts,
   } = exam;
 
+  const images = useMemo(() => examImageCache(), [activeAttempt?.id, activeAttempt?.snapshot_version, activeAttempt?.project_scope]);
   if (!activeAttempt) return null;
 
   return (
@@ -133,7 +163,13 @@ export function StudentExamPanel({
           imageAnswers={imageAnswers}
         />
 
-        <fieldset className="min-w-0 space-y-5" disabled={remainingSeconds === 0}>
+        {exam.versionConflict ? <p role="alert" className="mb-4 rounded-xl border p-3 text-sm text-or-error">
+          其他页面已更新答卷，自动同步已暂停。请保留本页未同步内容，再重新打开试卷核对。
+        </p> : exam.uploadCount > 0 && <p role="status" className="mb-3 text-sm text-or-muted">
+          {saveStatus === "error" ? "上传中断，联网后重试" : "正在同步图片"} · 剩余 {exam.uploadCount} 题，确认完成前请勿关闭页面
+        </p>}
+        <ExamImageContext.Provider value={images}>
+        <fieldset data-defer-question-images="" className="min-w-0 space-y-5" disabled={remainingSeconds === 0 || submitting}>
           {questions.map((question, index) => (
             <div key={question.question_id}>
             <button type="button" aria-pressed={flagged.includes(question.question_id)}
@@ -158,12 +194,13 @@ export function StudentExamPanel({
             </div>
           ))}
         </fieldset>
+        </ExamImageContext.Provider>
 
         <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end border-t border-[var(--or-outline)] pt-5">
           <button
             type="button"
             data-testid="student-save-draft"
-            disabled={saveStatus === "saving" || submitting || remainingSeconds === 0}
+            disabled={saveStatus === "saving" || submitting || remainingSeconds === 0 || exam.versionConflict}
             onClick={() => void exam.saveActiveDraft()}
             className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--or-outline)] bg-[var(--or-card)] px-5 py-2.5 text-sm font-semibold text-[var(--or-text)] hover:bg-[var(--or-page)] disabled:opacity-60 transition-colors sm:w-auto"
           >
@@ -173,7 +210,7 @@ export function StudentExamPanel({
           <button
             type="button"
             data-testid="student-submit-attempt"
-            disabled={submitting}
+            disabled={submitting || exam.versionConflict}
             onClick={() => exam.setSubmitReviewOpen(true)}
             className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--or-primary)] px-6 py-2.5 text-sm font-semibold text-[var(--or-on-primary)] hover:bg-[var(--or-primary)] disabled:opacity-60 transition-colors sm:w-auto"
           >
@@ -190,7 +227,8 @@ export function StudentExamPanel({
       </section>
 
       <StudentSubmitDialog
-        open={submitReviewOpen}
+        open={submitReviewOpen || submitting}
+        progress={exam.submission}
         onClose={() => exam.setSubmitReviewOpen(false)}
         onConfirm={() => void exam.submitActiveAttempt()}
         submitting={submitting}

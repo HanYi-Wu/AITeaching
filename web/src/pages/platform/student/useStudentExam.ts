@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveApiUrl } from "../../../api/client";
 import { compressImageFileToDataUrl } from "../../../lib/imageCompression";
 import { createAnswerRhythm } from "./answerRhythm";
+import { draftTransport } from "./draftTransport";
 import {
   loadSessionToken, recordStudentProctorEvent, saveStudentAnswers, submitStudentAttempt,
   type PlatformUser, type StudentAnswerImage, type StudentAttemptRecord, type StudentQuestionRecord,
@@ -36,7 +37,7 @@ type ImageSubmissionSnapshot = {
 type StudentExamCallbacks = {
   user: PlatformUser;
   onMessage: (message: string | null) => void;
-  onSubmitted: (message: string) => Promise<void> | void;
+  onSubmitted: (message: string, receipt?: StudentAttemptRecord) => Promise<void> | void;
 };
 
 const unconfirmedTextByAccount = new Map<string, Record<string, UnconfirmedText>>();
@@ -113,6 +114,10 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   const [lastSync, setLastSync] = useState<number | null>(null);
   const [submitReviewOpen, setSubmitReviewOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submission, setSubmission] = useState<{
+    step: "prepare" | "sync" | "confirm" | "done"; started: number; since: number;
+    images: number; remaining: number; estimate: number | null;
+  } | null>(null);
   const [textConflicts, setTextConflicts] = useState<Record<string, string>>({});
   const [textDraftIssue, setTextDraftIssue] = useState<TextDraftIssue>(null);
   const [localTextRestored, setLocalTextRestored] = useState(false);
@@ -132,9 +137,20 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   const answersUrlRef = useRef<string | null>(null);
   const remainingBaselineRef = useRef<number | null>(null);
   const submitInFlightRef = useRef(false);
+  const lastReceipt = useRef<{ time: number; ms: number } | null>(null);
+  const serverEstimate = useRef<{ time: number; ms: number } | null>(null);
+  const refreshEstimate = useCallback((id: string, ms: number | null) => {
+    if (activeAttemptRef.current?.id !== id) return;
+    serverEstimate.current = ms && ms > 0 && Number.isFinite(ms) ? { time: performance.now(), ms } : null;
+  }, []);
   const retryAfterRef = useRef(0);
   const answerRevisionRef = useRef(0);
   const draftSaveInFlightRef = useRef(false);
+  const transport = useRef<ReturnType<typeof draftTransport> | null>(null);
+  useEffect(() => () => { lifecycleRef.current += 1; }, []);
+  const [uploadCount, setUploadCount] = useState(0);
+  const [saveFailures, setSaveFailures] = useState(0);
+  const [versionConflict, setVersionConflict] = useState(false);
   const rhythmRef = useRef<ReturnType<typeof createAnswerRhythm> | null>(null);
   const filePickerActiveRef = useRef(false);
   const pendingImageWorkRef = useRef<Promise<void>[]>([]);
@@ -161,6 +177,9 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   const ownerRef = useRef(user.id);
   if (ownerRef.current !== user.id) {
     ownerRef.current = user.id;
+    lastReceipt.current = null;
+    serverEstimate.current = null;
+    transport.current = null;
     lifecycleRef.current += 1;
     activeAttemptRef.current = null;
     activeIdentityRef.current = null;
@@ -250,6 +269,12 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
     forceFullSaveRef.current = data.attempt.status === "in_progress" && uncertainSaveScopesRef.current.has(identity);
     if (data.attempt.status !== "in_progress") uncertainSaveScopesRef.current.delete(identity);
     textBaselineRef.current = restoredAnswers;
+    transport.current = data.attempt.draft_revision == null ? null :
+      draftTransport(data.attempt.id, data.attempt.draft_revision, restoredAnswers, restoredImages);
+    setUploadCount(0);
+    setSubmission(null);
+    setSaveFailures(0);
+    setVersionConflict(false);
     textSentRef.current = {};
     imageBaselineRef.current = restoredImages;
     imageSentRef.current = {};
@@ -259,6 +284,7 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
     imageAnswersRef.current = localImages.images;
     questionsRef.current = data.questions;
     activeAttemptRef.current = data.attempt;
+    refreshEstimate(data.attempt.id, data.attempt.submit_estimate_ms ?? null);
     setActiveAttempt(data.attempt);
     setQuestions(data.questions);
     setAnswers(local.answers);
@@ -371,9 +397,13 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       const selected = Array.from(files ?? []);
       if (selected.length > 10) { onMessage("每题最多上传 10 张图片；本次选择未加入。"); return; }
       let images: StudentAnswerImage[];
-      try { images = await Promise.all(selected.map((file) => compressImageFileToDataUrl(file))); }
+      try {
+        images = [];
+        for (const file of selected) images.push(await compressImageFileToDataUrl(file));
+      }
       catch (error) { if (lifecycle === lifecycleRef.current) onMessage(error instanceof Error ? `读取图片失败：${error.message}` : "读取图片失败"); return; }
-      if (images.some((image) => image.data_url.length > 5_000_000)) {
+      if (images.some((image) => image.data_url.length > 5_000_000) ||
+          new TextEncoder().encode(JSON.stringify(images)).byteLength > 19_000_000) {
         if (lifecycle === lifecycleRef.current) onMessage("图片超过服务器允许的大小；本次选择未加入。");
         return;
       }
@@ -571,6 +601,14 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   function saveAttemptBestEffort() {
     const attempt = activeAttemptRef.current;
     if (!attempt || attempt.status !== "in_progress") return;
+    if (transport.current) {
+      // Drafts are persisted on edit. Never race an outstanding versioned upload
+      // with a full-paper keepalive (and its browser-specific size limit).
+      if (!draftSaveInFlightRef.current && !submitInFlightRef.current && navigator.onLine !== false) {
+        void saveActiveDraft(false);
+      }
+      return;
+    }
     const token = loadSessionToken();
     const answersUrl = answersUrlRef.current;
     if (!token || !answersUrl) return;
@@ -614,7 +652,7 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       const hasBaseline = Object.keys(textBaselineRef.current).length > 0 || Object.keys(imageBaselineRef.current).length > 0;
       const forced = forceFullSaveRef.current;
       const questionsToSend = forced ? sourceQuestions : dirty.length ? dirty : hasBaseline ? [] : sourceQuestions;
-      if (!questionsToSend.length) {
+      if (!questionsToSend.length && !transport.current) {
         setSaveStatus(answerRevisionRef.current === revision ? "saved" : "dirty");
         return;
       }
@@ -624,10 +662,15 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       await persistImages(sourceImages, localImageSave.sent);
       if (!isCurrent() || submitInFlightRef.current) return;
       requestStarted = true;
-      await saveStudentAnswers(attempt.id, buildAnswerPayload(questionsToSend, sourceAnswers, sourceImages));
+      if (transport.current) {
+        await transport.current.flush(sourceAnswers, sourceImages, isCurrent, setUploadCount);
+      } else {
+        await saveStudentAnswers(attempt.id, buildAnswerPayload(questionsToSend, sourceAnswers, sourceImages));
+      }
       if (!isCurrent()) { markUncertain(); return; }
       if (submitInFlightRef.current) return;
       confirmTextSave(localSave);
+      setSaveFailures(0);
       setLastSync(Date.now());
       await confirmImageSave(localImageSave);
       if (isCurrent() && !submitInFlightRef.current) {
@@ -641,7 +684,10 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       if (requestStarted && !isCurrent()) markUncertain();
       if (isCurrent() && !submitInFlightRef.current) {
         setSaveStatus("error");
-        if (showError) onMessage(error instanceof Error ? error.message : String(error));
+        setSaveFailures(count => Math.min(count + 1, 4));
+        const conflict = error instanceof Error && "status" in error && error.status === 409;
+        if (conflict) setVersionConflict(true);
+        if (showError || conflict) onMessage(error instanceof Error ? error.message : String(error));
       }
     } finally {
       if (lifecycle === lifecycleRef.current) draftSaveInFlightRef.current = false;
@@ -655,6 +701,11 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
     const isCurrent = () => lifecycle === lifecycleRef.current && activeAttemptRef.current?.id === initialAttempt.id;
     submitInFlightRef.current = true;
     setSubmitting(true);
+    const started = performance.now();
+    const recent = [serverEstimate.current, lastReceipt.current]
+      .find(sample => sample && started - sample.time < 1_800_000);
+    setSubmission({ step: "prepare", started, since: started, images: 0, remaining: 0,
+      estimate: recent?.ms ?? null });
     onMessage(null);
     try {
       while (pendingImageWorkRef.current.length) await Promise.all([...pendingImageWorkRef.current]);
@@ -665,12 +716,35 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       const submittedImages = cloneImages(imageAnswersRef.current);
       const submittedConflicts = { ...textConflictsRef.current };
       const submittedImageConflicts = { ...imageConflictsRef.current };
-      const payload = buildAnswerPayload(sourceQuestions, submittedText, submittedImages);
+      const queue = transport.current;
       const submittedScope = textScopeRef.current;
       const localImageSave = beginImageSave(sourceQuestions, submittedImages);
       await persistImages(submittedImages, localImageSave.sent);
       if (!isCurrent()) return;
-      const result = await submitStudentAttempt(attempt.id, { time_spent_seconds: elapsedSeconds(), answers: payload });
+      const expired = remainingBaselineRef.current != null && startedAtRef.current != null &&
+        Date.now() - startedAtRef.current >= remainingBaselineRef.current * 1000;
+      const syncStart = performance.now();
+      setSubmission(p => p && { ...p, step: "sync", since: syncStart });
+      const finalData = !queue ? { answers: buildAnswerPayload(sourceQuestions, submittedText, submittedImages) }
+        : expired ? { base_revision: queue.revision }
+        : await queue.prepareSubmit(submittedText, submittedImages, isCurrent, remaining => {
+          if (!isCurrent()) return;
+          setUploadCount(remaining);
+          setSubmission(p => p && { ...p, images: Math.max(remaining, p.images), remaining });
+        }, !!attempt.atomic_text_submit);
+      if (!isCurrent()) return;
+      const sent = performance.now();
+      setSubmission(p => p && { ...p, step: "confirm", since: sent });
+      const result = await submitStudentAttempt(attempt.id, {
+        time_spent_seconds: elapsedSeconds(),
+        ...finalData,
+        ...(queue ? { expired_only: expired } : {}),
+      });
+      const received = performance.now();
+      if (isCurrent()) {
+        lastReceipt.current = {time: received, ms: received - sent};
+        setSubmission(p => p && { ...p, step: "done" });
+      }
       while (isCurrent() && pendingImageWorkRef.current.length) await Promise.all([...pendingImageWorkRef.current]);
       const accepted = result.attempt.submitted_answers_accepted === true;
       const latestImages = isCurrent() ? cloneImages(imageAnswersRef.current) : submittedImages;
@@ -743,10 +817,16 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
       setSaveStatus("saved");
       setSubmitReviewOpen(false);
       startedAtRef.current = null;
-      await onSubmitted(retained ? "试卷已提交；未确认的本机作答仍保留，可在下方查看。" : "试卷已提交");
+      const message = retained ? "试卷已提交；未确认的本机作答仍保留，可在下方查看。" : "试卷已提交";
+      await onSubmitted(message + "（收到回执用时 " + ((received-started)/1000).toFixed(2) + " 秒）", result.attempt);
     } catch (error) {
       if (isCurrent()) {
         retryAfterRef.current = Date.now() + 15_000;
+        if (transport.current) {
+          setSubmitReviewOpen(false);
+          setSaveStatus("error");
+          if (error instanceof Error && "status" in error && error.status === 409) setVersionConflict(true);
+        }
         onMessage(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -875,21 +955,24 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
   }, []);
 
   useEffect(() => {
-    if (!activeAttempt || activeAttempt.status !== "in_progress" || !["dirty", "error"].includes(saveStatus)) return;
+    if (!activeAttempt || activeAttempt.status !== "in_progress" || versionConflict || !["dirty", "error"].includes(saveStatus)) return;
     const flush = () => {
       if (navigator.onLine === false || draftSaveInFlightRef.current || submitInFlightRef.current || pendingImageWorkRef.current.length) return;
       void saveActiveDraft(false);
     };
-    const timer = window.setInterval(flush, saveStatus === "error" ? 15_000 : 5_000);
+    const delay = Math.min(30000, 3000 * 2 ** saveFailures) + Math.floor(Math.random() * 800);
+    const timer = window.setInterval(flush, saveStatus === "error" ? delay : 5_000);
+    const imageTimer = saveStatus === "dirty" && hasPendingImageDraft(imageAnswersRef.current, imageBaselineRef.current)
+      ? window.setTimeout(flush, 500) : undefined;
     const nearDeadline = window.setInterval(() => {
       if (remainingBaselineRef.current == null || !startedAtRef.current || saveStatus !== "dirty") return;
       const left = remainingBaselineRef.current - (Date.now() - startedAtRef.current) / 1000;
       if (left > 0 && left < 6) flush();
     }, 750);
     window.addEventListener("online", flush);
-    return () => { window.clearInterval(nearDeadline); window.clearInterval(timer); window.removeEventListener("online", flush); };
+    return () => { window.clearTimeout(imageTimer); window.clearInterval(nearDeadline); window.clearInterval(timer); window.removeEventListener("online", flush); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAttempt?.id, activeAttempt?.status, saveStatus]);
+  }, [activeAttempt?.id, activeAttempt?.status, saveStatus, saveFailures, versionConflict, imageAnswers, pendingImageWorkCount]);
 
   const currentUnconfirmedTexts = Object.fromEntries(Object.entries(unconfirmedTexts)
     .filter(([key]) => belongsToAccount(key, user.id)));
@@ -902,11 +985,15 @@ export function useStudentExam({ user, onMessage, onSubmitted }: StudentExamCall
     imageAnswers: accountStateMatches ? imageAnswers : {},
     remainingSeconds: accountStateMatches ? remainingSeconds : null,
     saveStatus: accountStateMatches ? saveStatus : "saved",
+    uploadCount: accountStateMatches ? uploadCount : 0,
+    versionConflict: accountStateMatches && versionConflict,
     lastSync: accountStateMatches ? lastSync : null,
     answeredCount: accountStateMatches ? answeredCount : 0,
     submitReviewOpen: accountStateMatches && submitReviewOpen,
     setSubmitReviewOpen,
     submitting: accountStateMatches && submitting,
+    submission: accountStateMatches && submitting ? submission : null,
+    refreshEstimate,
     textConflicts: accountStateMatches ? textConflicts : {},
     textDraftIssue: accountStateMatches ? textDraftIssue : null,
     localTextRestored: accountStateMatches && localTextRestored,

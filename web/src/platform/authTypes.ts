@@ -525,6 +525,9 @@ export type StudentAttemptRecord = Omit<StudentPaperRecord, "attempt_id" | "ques
   snapshot_version?: string;
   project_scope?: string;
   submitted_answers_accepted?: boolean;
+  draft_revision?: number;
+  atomic_text_submit?: boolean;
+  submit_estimate_ms?: number | null;
 };
 
 export type StudentResultRecord = StudentAttemptRecord & {

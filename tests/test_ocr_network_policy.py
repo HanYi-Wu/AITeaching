@@ -109,6 +109,26 @@ def test_missing_engine_not_reported_as_corrupt_image(monkeypatch):
         assert "引擎" in response.json()["detail"]
 
 
+def test_ocr_queue_rejects_overload_and_releases_after_timeout(monkeypatch):
+    from fastapi.testclient import TestClient
+    import subprocess
+    from solaire.agent_layer import ocr_worker
+
+    monkeypatch.delenv("EH_OCR_WORKER", raising=False)
+    with TestClient(ocr_worker.app) as client:
+        monkeypatch.setattr(ocr_worker, "_waiting", 1)
+        assert client.post("/recognize", content=b"busy").status_code == 429
+        monkeypatch.setattr(ocr_worker, "_waiting", 0)
+
+        def timeout(*args, **kwargs):
+            raise subprocess.TimeoutExpired("ocr", 60)
+
+        monkeypatch.setattr(ocr_worker, "extract_image_text", timeout)
+        assert client.post("/recognize", content=b"timeout").status_code == 422
+        monkeypatch.setattr(ocr_worker, "extract_image_text", lambda *a, **kw: "next")
+        assert client.post("/recognize", content=b"retry").json()["text"] == "next"
+
+
 def test_real_low_memory_worker_recognizes_print(monkeypatch):
     from io import BytesIO
     from fastapi.testclient import TestClient

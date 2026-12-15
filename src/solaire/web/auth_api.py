@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Depends, Request
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from solaire.web import state
 from solaire.web.auth_service import (
@@ -68,7 +69,7 @@ def extract_session_token(
     return None
 
 
-def current_platform_user(
+async def current_platform_user(
     request: Request,
     authorization: Annotated[str | None, Header()] = None,
     x_solaire_session: Annotated[str | None, Header(alias="X-Solaire-Session")] = None,
@@ -78,7 +79,7 @@ def current_platform_user(
     if verified is not None:
         return dict(verified)
     token = extract_session_token(authorization=authorization, x_solaire_session=x_solaire_session)
-    user = get_session_user(default_platform_root(), token)
+    user = await run_in_threadpool(lambda: get_session_user(default_platform_root(), token))
     if user is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     return user

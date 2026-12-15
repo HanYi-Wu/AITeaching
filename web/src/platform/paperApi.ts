@@ -397,10 +397,30 @@ export function startStudentPaper(
 export function saveStudentAnswers(
   attemptId: string,
   answers: Array<{ question_id: string; answer?: unknown; images?: StudentAnswerImage[] }>,
-): Promise<{ answer_count: number }> {
+  base_revision?: number,
+): Promise<{ answer_count: number; draft_revision?: number }> {
+  const item = answers[0];
+  if (base_revision !== undefined && answers.length === 1 && item.images?.length &&
+      item.images.every(img => /^data:image\/(jpeg|png|webp);base64,/.test(img.data_url))) {
+    const form = new FormData();
+    form.append("base_revision", String(base_revision));
+    form.append("question_id", item.question_id);
+    form.append("answer", String(item.answer ?? ""));
+    for (const image of item.images) {
+      const binary = atob(image.data_url.slice(image.data_url.indexOf(",") + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      form.append("files", new Blob([bytes], {type: image.mime_type || "application/octet-stream"}), image.name || "image");
+    }
+    return platformRequest(`/api/student/attempts/${encodeURIComponent(attemptId)}/answer-images`, {
+      method: "POST", body: form,
+      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(90000) : undefined,
+    });
+  }
   return platformRequest(`/api/student/attempts/${encodeURIComponent(attemptId)}/answers`, {
     method: "POST",
-    body: JSON.stringify({ answers }),
+    body: JSON.stringify({ answers, base_revision }),
+    signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(45000) : undefined,
   });
 }
 
@@ -417,12 +437,15 @@ export function recordStudentProctorEvent(
 export function submitStudentAttempt(
   attemptId: string,
   payload: {
+    base_revision?: number;
     time_spent_seconds?: number | null;
+    expired_only?: boolean;
     answers?: Array<{ question_id: string; answer?: unknown; images?: StudentAnswerImage[] }>;
   },
 ): Promise<{ attempt: StudentAttemptRecord }> {
   return platformRequest(`/api/student/attempts/${encodeURIComponent(attemptId)}/submit`, {
     method: "POST",
+    signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(45000) : undefined,
     body: JSON.stringify(payload),
   });
 }

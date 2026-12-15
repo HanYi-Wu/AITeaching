@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from solaire.common.actor_context import actor
-from solaire.web import auth_service, export_workflow
+from solaire.web import auth_service, classroom_pressure, export_workflow
 from solaire.web.export_cleanup import cleanup_revision
 from solaire.web.export_lock import ExportBusyError, FileLease
 from solaire.web.platform_db import default_platform_root
@@ -375,6 +375,8 @@ class ExportTaskService:
     def _run(self, task_id, body, format, user, platform_root, lease):
         token = None
         try:
+            if not classroom_pressure.yield_to_students():
+                raise HTTPException(status_code=503, detail="正在集中保存学生答卷，请稍后重试导出。")
             with self._connect() as db:
                 db.execute(
                     "UPDATE export_tasks SET status='running', updated_at=? WHERE id=?",

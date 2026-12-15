@@ -1,10 +1,12 @@
 import { BaseEdge, type EdgeProps, useReactFlow } from "@xyflow/react";
 import { memo } from "react";
 import { NODE_DEFAULT_W } from "./layoutParams";
+import { relationCurve } from "./relationLanes";
 
 /** 圆形节点：连线沿两圆心方向，从圆周起止（边到边），与圆心共线 */
 function CircleChordEdgeImpl({
   id,
+  data,
   source,
   target,
   sourceX,
@@ -35,8 +37,9 @@ function CircleChordEdgeImpl({
   };
   const { w: sw, h: sh } = box(sn);
   const { w: tw, h: th } = box(tn);
-  const sr = Math.min(sw, sh) / 2;
-  const tr = Math.min(tw, th) / 2;
+  const sr = data?.mindMap ? 0 : Math.min(sw, sh) / 2;
+  const tr = data?.mindMap ? 0 : Math.min(tw, th) / 2;
+  const lane = Number(data?.lane ?? 0);
 
   let dx = targetX - sourceX;
   let dy = targetY - sourceY;
@@ -44,7 +47,15 @@ function CircleChordEdgeImpl({
   let path: string;
   let labelX: number;
   let labelY: number;
-  if (len < 0.5) {
+  if (source === target) {
+    const height = sh / 2 + 45 + Math.abs(lane) * 52;
+    const side = lane < 0 ? 1 : -1;
+    const cx = (sourceX + targetX) / 2;
+    const cy = sourceY + side * height;
+    path = `M ${cx + sw / 2},${sourceY} C ${cx + sw},${cy} ${cx - sw},${cy} ${cx - sw / 2},${sourceY}`;
+    labelX = cx;
+    labelY = sourceY + side * height * 0.75;
+  } else if (len < 0.5) {
     path = `M ${sourceX},${sourceY} L ${targetX},${targetY}`;
     labelX = (sourceX + targetX) / 2;
     labelY = (sourceY + targetY) / 2;
@@ -59,9 +70,13 @@ function CircleChordEdgeImpl({
     const y1 = sourceY + dy * effS;
     const x2 = targetX - dx * effT;
     const y2 = targetY - dy * effT;
-    path = `M ${x1},${y1} L ${x2},${y2}`;
-    labelX = (x1 + x2) / 2;
-    labelY = (y1 + y2) / 2;
+    if (lane) {
+      ({ path, labelX, labelY } = relationCurve(x1, y1, x2, y2, lane));
+    } else {
+      path = `M ${x1},${y1} L ${x2},${y2}`;
+      labelX = (x1 + x2) / 2;
+      labelY = (y1 + y2) / 2;
+    }
   }
 
   return (

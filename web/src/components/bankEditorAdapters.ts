@@ -1,4 +1,5 @@
 import { isChoiceQuestionType } from "../lib/questionTypes";
+
 import type {
   BankDetailState,
   GiLatexMemberField,
@@ -7,6 +8,10 @@ import type {
   QuestionGroupJson,
   QuestionJson,
 } from "./bankEditorTypes";
+
+function judgeAnswer(answer: string) {
+  return ["F", "FALSE", "错", "错误", "×", "✗"].includes(answer.trim().toUpperCase()) ? "F" : "T";
+}
 
 export function giFieldId(i: number, f: GiLatexMemberField): string {
   return `bank-gi-${i}-${f}`;
@@ -27,6 +32,8 @@ export function getUnifiedUiInfo(qg?: QuestionGroupJson | null): {
 }
 
 export function updateSingleQuestionType(question: QuestionJson, newType: string): QuestionJson {
+  if (question.type === newType) return question;
+  if (newType === "judge") return { ...question, type: newType, answer: judgeAnswer(question.answer), options: null };
   if (isChoiceQuestionType(newType)) {
     return {
       ...question,
@@ -54,7 +61,7 @@ export function updateGroupUnifiedType(
   let items = qg.items.map((it) => ({ ...it }));
 
   if (u === "mixed") {
-    /* 混编：不批量改各小题 options */
+    items = items.map(it => ({ ...it, type: typeof qg.unified === "string" ? qg.unified : it.type ?? "single_choice" }));
   } else if (isChoiceQuestionType(u)) {
     items = items.map((it) => ({
       ...it,
@@ -68,7 +75,7 @@ export function updateGroupUnifiedType(
       const { options: _omit, ...rest } = it as GroupMemberJson & {
         options?: Record<string, string>;
       };
-      return rest as GroupMemberJson;
+      return u === "judge" && qg.unified !== "judge" ? { ...rest, answer: judgeAnswer(it.answer) } : rest;
     });
   }
 
@@ -114,7 +121,7 @@ export function createGroupSubItem(
   }
   return {
     content: "",
-    answer: "",
+    answer: innerTypeForItems === "judge" ? "T" : "",
     analysis: "",
     metadata: {},
   };
@@ -219,7 +226,8 @@ export function updateGroupMemberType(
     const { options: _o, ...rest } = cur as GroupMemberJson & {
       options?: Record<string, string>;
     };
-    items[targetIdx] = { ...rest, type: newType };
+    items[targetIdx] = { ...rest, type: newType,
+      answer: newType === "judge" && cur.type !== "judge" ? judgeAnswer(cur.answer) : cur.answer };
   }
   return {
     ...detail,

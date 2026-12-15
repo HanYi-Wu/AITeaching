@@ -144,6 +144,32 @@ describe("TemplateWorkspace async coordination", () => {
     vi.restoreAllMocks();
   });
 
+  it("previews the current unsaved structure without saving a template", async () => {
+    renderWorkspace();
+    const id = await screen.findByDisplayValue("tpl_a");
+    fireEvent.change(id, { target: { value: "草稿一" } });
+    await userEvent.click(screen.getByRole("button", { name: "结构预览" }));
+    const dialog = screen.getByRole("dialog", { name: "试卷结构预览" });
+    expect(dialog).toHaveTextContent("草稿一");
+    expect(dialog).toHaveTextContent("共 5 题 · 10 分");
+    expect(dialog).toHaveTextContent("5 题 × 2 分 = 10 分");
+    await userEvent.click(screen.getByRole("button", { name: "返回编辑" }));
+    expect(screen.getByDisplayValue("草稿一")).toBeInTheDocument();
+    expect(mocks.put).not.toHaveBeenCalled();
+  });
+
+  it("keeps failed source edits in the editor when returning to the form", async () => {
+    mocks.put.mockRejectedValueOnce(new Error("保存失败"));
+    renderWorkspace();
+    await screen.findByDisplayValue("tpl_a");
+    await userEvent.click(screen.getByRole("button", { name: "高级版式" }));
+    await userEvent.click(screen.getByRole("button", { name: "编辑原文" }));
+    fireEvent.change(screen.getByDisplayValue(/template_id: tpl_a/), { target: { value: "template_id: changed" } });
+    await userEvent.click(screen.getByRole("button", { name: "保存原文并返回表单" }));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("保存失败"));
+    expect(screen.getByDisplayValue("template_id: changed")).toBeInTheDocument();
+  });
+
   it("keeps metadata fields for the current layout base when an older request finishes", async () => {
     const oldFields = deferred<{ fields: { key: string; label: string; kind: string }[]; source: null }>();
     const defaultGet = mocks.get.getMockImplementation()!;

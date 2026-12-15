@@ -39,6 +39,51 @@ import { useTemplateRequestScope } from "./useTemplateRequestScope";
 export type { TemplatePresetId } from "./templateModel";
 export { applyTemplatePreset } from "./templateModel";
 
+function StructurePreview({ draft, onClose }: { draft: Draft; onClose: () => void }) {
+  const { t } = useTranslation("template");
+  const twoColumns = draft.layout === "double_column";
+  const questions = draft.sections.filter(s => s.type !== "text");
+  const count = questions.reduce((sum, s) => sum + s.required_count, 0);
+  const total = questions.reduce((sum, s) => sum + s.required_count * s.score_per_item, 0);
+  const score = (n: number) => Number(n.toFixed(2));
+  return (
+    <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[70] bg-slate-950/40 backdrop-blur-sm" />
+        <Dialog.Content className="or-g49-dialog-surface fixed left-1/2 top-1/2 z-[71] flex max-h-[86dvh] w-[min(94vw,52rem)] -translate-x-1/2 -translate-y-1/2 flex-col p-5 text-[var(--or-text)]">
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title className="text-lg font-semibold">试卷结构预览</Dialog.Title>
+            <Dialog.Close className="or-g49-btn or-g49-btn-secondary">返回编辑</Dialog.Close>
+          </div>
+          <Dialog.Description className="mt-1 text-sm text-[var(--or-muted)]">
+            按当前草稿显示题型和分值。具体题目和分页请在组卷后预览。
+          </Dialog.Description>
+          <div className="mt-4 min-h-0 overflow-auto rounded-xl border border-[var(--or-outline)] bg-[var(--or-page)] p-4">
+            <h3 className="break-words text-center text-lg font-bold">{draft.template_id || "未命名模板"}</h3>
+            <p className="mb-5 mt-1 text-center text-sm text-[var(--or-muted)]">
+              {twoColumns ? "双栏" : "单栏"} · 共 {count} 题 · {score(total)} 分
+            </p>
+            <ol className={cn("gap-4", twoColumns && "sm:columns-2")}>
+              {draft.sections.map((section, index) => (
+                <li key={index} className="mb-3 break-inside-avoid break-words rounded-xl border border-[var(--or-outline)] bg-[var(--or-card)] p-3">
+                  <h4 className="font-semibold">{section.section_id || `第 ${index + 1} 节`}</h4>
+                  {section.type !== "text" && (
+                    <p className="mt-1 text-sm">
+                      {t(`sectionKind.${section.type}`, { defaultValue: section.type })} · {section.required_count} 题 × {section.score_per_item} 分 = {score(section.required_count * section.score_per_item)} 分
+                    </p>
+                  )}
+                  {section.describe && <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--or-muted)]">{section.describe}</p>}
+                </li>
+              ))}
+            </ol>
+            {!count && <p className="text-center text-sm">还没有出题小节，请返回编辑添加题型和题数。</p>}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 export function TemplateWorkspace({ onError }: { onError: (s: string | null) => void }) {
   const { t } = useTranslation("template");
   const { setPageContext } = useAgentActions();
@@ -53,6 +98,8 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
   const [yamlTab, setYamlTab] = useState("");
   const [tab, setTab] = useState<"visual" | "yaml">("visual");
   const [advancedMode, setAdvancedMode] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const sourceAtOpen = useRef("");
   const [templateListCollapsed, setTemplateListCollapsed] = useState(false);
   const templateListInnerRef = useCollapsedPanelInert(templateListCollapsed, 768);
   const [busy, setBusy] = useState(false);
@@ -160,6 +207,8 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
           return;
         }
         setYamlTab(raw.yaml);
+        setTab("visual");
+        setPreviewOpen(false);
         baselineYamlRef.current[targetPath] = raw.yaml;
         setLayoutBuiltinKeys(parsed.layout_builtin_keys);
         const loadedDraft = draftFromParsed(parsed);
@@ -266,7 +315,7 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
     [path, dirty, t],
   );
 
-  async function save() {
+  async function save(returnToForm = false) {
     if (isImeCompositionActive()) return;
     if (!path) {
       return;
@@ -316,6 +365,7 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
         }
         if (currentYamlTabRef.current === saveBody) {
           setYamlTab(raw.yaml);
+          if (returnToForm) setTab("visual");
         }
         if (currentDraftRef.current === saveDraft) {
           setLayoutBuiltinKeys(parsed.layout_builtin_keys);
@@ -428,41 +478,37 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
         {dirty ? <span className="text-[13px] font-medium text-[var(--or-on-warning)]">{t("unsavedHint")}</span> : null}
         <button
           type="button"
-          className={cn(
-            "",
-            tab === "visual" ? "or-g49-btn or-g49-btn-primary" : "or-g49-btn or-g49-btn-secondary",
-          )}
-          onClick={() => setTab("visual")}
+          className="or-g49-btn or-g49-btn-secondary"
+          disabled={busy || !baselineDraftRef.current[path]}
+          onClick={() => {
+            if (tab === "visual") setPreviewOpen(true);
+            else if (dirty && yamlTab !== sourceAtOpen.current) void saveRef.current(true);
+            else setTab("visual");
+          }}
         >
-          {t("visual")}
+          {tab === "visual" ? "结构预览" : dirty && yamlTab !== sourceAtOpen.current ? "保存原文并返回表单" : "返回表单编辑"}
         </button>
-        {advancedMode ? (
+        {advancedMode && tab === "visual" ? (
           <button
             type="button"
-            className={cn(
-              "",
-              tab === "yaml" ? "or-g49-btn or-g49-btn-primary" : "or-g49-btn or-g49-btn-secondary",
-            )}
+            className="or-g49-btn or-g49-btn-secondary"
+            disabled={busy}
             onClick={() => {
-            setYamlTab(
-              dirty ? yamlDump : baselineYamlRef.current[path] ?? yamlDump,
-            );
+              sourceAtOpen.current = dirty ? yamlDump : baselineYamlRef.current[path] ?? yamlDump;
+              setYamlTab(sourceAtOpen.current);
               setTab("yaml");
             }}
           >
             {t("editSource")}
           </button>
         ) : null}
-        <button
+        {tab === "visual" && <button
           type="button"
           className="or-g49-btn or-g49-btn-secondary"
-          onClick={() => {
-            setAdvancedMode((value) => !value);
-            setTab("visual");
-          }}
+          onClick={() => setAdvancedMode((value) => !value)}
         >
           {advancedMode ? "返回简单模式" : "高级版式"}
-        </button>
+        </button>}
         <button
           type="button"
           className="or-g49-btn bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
@@ -476,7 +522,7 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
     ) : null;
     setToolBar({ left, right });
     return () => clearToolBar();
-  }, [t, busy, path, dirty, tab, yamlDump, advancedMode, setToolBar, clearToolBar]);
+  }, [t, busy, path, dirty, tab, yamlTab, yamlDump, advancedMode, setToolBar, clearToolBar]);
 
   useEffect(() => {
     const onSave = () => {
@@ -559,7 +605,14 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
               </div>
             ) : null}
             {msg && <p className="mb-2 text-sm text-[var(--or-on-success)]">{msg}</p>}
-            {tab === "yaml" ? (
+            {!path ? (
+              <div className="mx-auto mt-10 max-w-md text-center">
+                <h3 className="text-lg font-semibold text-[var(--or-text)]">{templates.length ? "请选择模板" : "还没有模板"}</h3>
+                <p className="my-3 text-sm text-[var(--or-muted)]">新建后可以设置题型、题数和分值，再预览试卷结构。</p>
+                <button type="button" className="or-g49-btn or-g49-btn-primary" disabled={busy}
+                  onClick={() => { setNewTemplateName(""); setCreateDialogOpen(true); }}>新建模板</button>
+              </div>
+            ) : tab === "yaml" ? (
               <TemplateYamlEditor value={yamlTab} onChange={setYamlTab} />
             ) : (
               <div className="mx-auto max-w-3xl space-y-6">
@@ -587,6 +640,7 @@ export function TemplateWorkspace({ onError }: { onError: (s: string | null) => 
           </div>
         </div>
       </div>
+      {previewOpen && path && <StructurePreview draft={draft} onClose={() => setPreviewOpen(false)} />}
       <Dialog.Root
         open={createDialogOpen}
         onOpenChange={(open) => {

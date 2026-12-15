@@ -346,6 +346,9 @@ def papers_attempt_ai_grade(
     body: PaperAiGradeBody,
     user: Annotated[dict[str, Any], Depends(current_platform_user)],
 ) -> dict[str, Any]:
+    from solaire.web import classroom_pressure
+    if classroom_pressure.busy():
+        raise HTTPException(503, classroom_pressure.BUSY, headers={"Retry-After": "15"})
     root = require_platform_root()
     project_root = require_content_project_root()
     try:

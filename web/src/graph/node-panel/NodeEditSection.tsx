@@ -175,7 +175,7 @@ export function NodeEditSection({
       {/* Relations subcard */}
       <div className="rounded-2xl border border-[var(--or-outline)] bg-[color-mix(in_srgb,var(--or-page)_70%,transparent)] p-3.5  ">
         <h3 className="text-sm font-semibold text-[var(--or-text)] ">
-          {t("relations")}
+          {t("relations")}（{relForSelected.length}）
         </h3>
 
         {/* Add relation inputs */}
@@ -223,7 +223,7 @@ export function NodeEditSection({
         </div>
 
         {/* Relations list with responsive wrapping */}
-        <ul className="mt-3.5 max-h-48 space-y-1.5 overflow-y-auto text-xs">
+        <ul aria-label={t("relations")} className="mt-3.5 space-y-1.5 text-xs">
           {relForSelected.length === 0 ? (
             <li className="py-2 text-center text-[var(--or-muted)] ">
               {t("noRelations")}
@@ -248,7 +248,7 @@ export function NodeEditSection({
                       : "border-[var(--or-outline)] bg-[var(--or-card)]  ",
                   )}
                 >
-                  <div className="min-w-0 flex-1 flex items-center">
+                  <div className="flex w-full min-w-0 items-start">
                     <span
                       className="inline-flex items-center justify-center rounded-full px-2 py-0.5 text-xs font-semibold leading-none mr-1.5 shrink-0"
                       style={{
@@ -260,7 +260,7 @@ export function NodeEditSection({
                         {t(`edgeKind.${r.relation_type}`, { defaultValue: r.relation_type })}
                       </span>
                     </span>
-                    <span className="text-[var(--or-muted)]  font-medium truncate max-w-[140px] sm:max-w-xs">
+                    <span className="break-all font-medium text-[var(--or-text)]">
                       {directionArrow} {otherNodeName}
                     </span>
                   </div>

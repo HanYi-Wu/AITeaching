@@ -12,6 +12,7 @@ type Props = {
   submissionsBusy: boolean;
   storageWarning: boolean;
   onBatch: () => void;
+  onStopBatch?: () => void;
   onReload: () => void;
   onSelectSubmission: (attemptId: string) => void;
   children: ReactNode;
@@ -28,6 +29,7 @@ export function GradingWorkspace({
   submissionsBusy,
   storageWarning,
   onBatch,
+  onStopBatch,
   onReload,
   onSelectSubmission,
   question, onQuestion, position, onStep,
@@ -57,6 +59,8 @@ export function GradingWorkspace({
             <Sparkles className="h-4 w-4 mr-1 text-violet-600" />
             {batchBusy ? "AI 批量处理中..." : "AI 批量预批改"}
           </button>
+          {batchBusy && onStopBatch && <button type="button" className="or-g51-btn or-g51-btn-outline text-sm"
+            onClick={onStopBatch}>本份结束后停止</button>}
           <button
             type="button"
             data-testid="paper-load-submissions"

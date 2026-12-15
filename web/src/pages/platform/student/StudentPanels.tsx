@@ -415,7 +415,9 @@ export function QuestionAnswer({
   onFileDialogOpen?: () => void;
   onFileDialogClose?: () => void;
 }) {
-  const options = question.options ? Object.entries(question.options) : [];
+  const options = question.type === "judge" && !Object.keys(question.options ?? {}).length
+    ? Object.entries({ T: "正确", F: "错误" })
+    : Object.entries(question.options ?? {});
   return (
     <article id={anchorId} className="or-g54-question-card scroll-mt-6 rounded-2xl border border-[var(--or-outline)] bg-[var(--or-card)] p-5 md:p-6 transition-colors">
       <div className="flex flex-wrap items-center gap-2">

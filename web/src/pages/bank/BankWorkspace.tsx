@@ -689,7 +689,7 @@ function BankWorkspaceSession({
             type: newType,
             content: "",
             options: isChoiceQuestionType(newType) ? { A: "", B: "", C: "", D: "" } : null,
-            answer: "",
+            answer: newType === "judge" ? "T" : "",
             analysis: "",
             metadata: {},
           },

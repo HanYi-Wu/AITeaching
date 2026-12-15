@@ -13,6 +13,9 @@ from contextlib import asynccontextmanager, suppress, nullcontext
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import Response
 
 from solaire.common.runtime_config import load_runtime_config
 
@@ -25,6 +28,7 @@ from solaire.web.public_access import allowed_origins
 from solaire.web.request_context import bind_request_context
 from solaire.web.result_service import ResultServiceAdapter
 from solaire.web.routing import register_routes
+from solaire.web.student_api import ExamWrites
 from solaire.web.management.update_discovery import ReleaseDiscovery
 from solaire.web.papers.deadline_worker import run_deadlines
 from solaire.web.management.operations import Measurements, periodic_backup
@@ -53,12 +57,45 @@ async def _background_services(_app: FastAPI):
                 await task
 
 
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    """Keep small exam POSTs on ASGI's original request and response streams."""
+
+    def __init__(self, app):
+        super().__init__(app, dispatch=bind_request_context)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if not (scope["type"] == "http" and scope["method"] == "POST"
+                and path.startswith("/api/student/attempts/") and path.endswith(("/answers", "/submit"))
+                and os.getenv("EH_EXAM_POOL") == "1"):
+            return await super().__call__(scope, receive, send)
+
+        sent = False
+        status = 500
+
+        async def forward(message):
+            nonlocal sent, status
+            if message["type"] == "http.response.start":
+                status, sent = message["status"], True
+            await send(message)
+
+        async def handle(_request):
+            await self.app(scope, receive, forward)
+            return Response(status_code=status)
+
+        # Reuse the existing access checks, actor context, audit and metrics.
+        response = await bind_request_context(Request(scope, receive), handle)
+        if not sent:
+            await response(scope, receive, send)
+
+
 def create_app() -> FastAPI:
     """Build an independent ASGI application with the standard API contract."""
     configure(result_port=ResultServiceAdapter())
     app = FastAPI(title="OriginReach API", version=__version__, lifespan=lifespan)
     app.state.release_discovery = ReleaseDiscovery()
     app.state.measurements = Measurements()
+    app.state.exam_writes = ExamWrites() if os.getenv("EH_EXAM_POOL") == "1" else None
 
     @app.exception_handler(PermissionError)
     async def permission_denied(_request, exc: PermissionError):
@@ -80,5 +117,5 @@ def create_app() -> FastAPI:
         ],
     )
     # Register last to preserve the original outermost access/actor boundary.
-    app.middleware("http")(bind_request_context)
+    app.add_middleware(RequestContextMiddleware)
     return app

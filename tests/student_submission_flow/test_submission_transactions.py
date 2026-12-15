@@ -80,6 +80,92 @@ def test_presence_module_validates_attempt_and_falls_back_on_outage(opened_stude
         assert snapshot["items"][0]["seen_at"]
 
 
+def test_combined_submit_retains_saved_photos(web_client, opened_student_attempt):
+    headers, attempt, _, _ = opened_student_attempt
+    url = f"/api/student/attempts/{attempt}/"
+    image = {"name": "page", "mime_type": "image/png", "data_url": "data:image/png;base64,YQ=="}
+    from solaire.web.platform_db import exam_pool
+    with exam_pool(default_platform_root()):
+        saved = web_client.post(url+"answers", headers=headers, json={"base_revision": 0, "answers": [
+            {"question_id": "math/q1", "images": [image]}]})
+        assert saved.json()["draft_revision"] == 1
+        delta = [{"question_id": "math/q1", "answer": "A"}, {"question_id": "math/q2", "answer": "B"}]
+        assert web_client.post(url+"submit", headers=headers, json={"base_revision": 0, "answers": delta}).status_code == 409
+        final = web_client.post(url+"submit", headers=headers, json={"base_revision": 1, "answers": delta})
+        assert final.json()["attempt"]["score"] == 10
+    assert json.loads(_answer_rows(attempt)[0]["answer_payload"])["images"] == [image]
+
+
+def test_grouped_commit_isolates_errors_and_rejects_failed_commit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import sqlite3
+    import time
+    from solaire.web import platform_db as db
+
+    with db.exam_pool(tmp_path), ThreadPoolExecutor(3) as threads:
+        pool = db._exam_pool
+        writer = pool.writers[0]
+        writer.execute("CREATE TABLE sample(i INTEGER PRIMARY KEY)")
+        def save(conn, i):
+            conn.execute("INSERT INTO sample VALUES (?)", (i,))
+            if i == 1:
+                raise ValueError("invalid draft")
+            return i
+
+        def group():
+            with pool.commit_lock:
+                futures = [threads.submit(pool.commit_exam, lambda c, k=i: save(c, k)) for i in range(3)]
+                deadline = time.monotonic() + 3
+                while pool.commits.qsize() < 3 and time.monotonic() < deadline:
+                    time.sleep(.001)
+                assert pool.commits.qsize() == 3
+            return futures
+        first, rejected, third = group()
+        assert first.result() == 0 and third.result() == 2
+        with pytest.raises(ValueError):
+            rejected.result()
+        assert [r[0] for r in writer.execute("SELECT i FROM sample ORDER BY i")] == [0, 2]
+        writer.execute("DELETE FROM sample")
+        writer.commit()
+        writer.set_authorizer(lambda op, arg, *_: sqlite3.SQLITE_DENY
+                              if op == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT" else sqlite3.SQLITE_OK)
+        for future in group():
+            with pytest.raises(sqlite3.DatabaseError):
+                future.result()
+        assert not writer.execute("SELECT * FROM sample").fetchall()
+
+
+def test_disconnected_batch_leader_does_not_cancel_other_students(monkeypatch):
+    import asyncio
+    from solaire.web import student_api
+
+    async def exercise():
+        writes = student_api.ExamWrites()
+        dispatched = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def delayed(fn, batch):
+            assert len(batch) == 2
+            dispatched.set()
+            await finish.wait()
+            fn(batch)
+
+        monkeypatch.setattr(student_api, "run_in_threadpool", delayed)
+        def prepare(i, *, commit):
+            return i
+        async with writes.lock:
+            first, second = [asyncio.create_task(writes.execute(prepare, (i,))) for i in range(2)]
+            await asyncio.sleep(0)
+        await asyncio.wait_for(dispatched.wait(), 2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        finish.set()
+        assert await asyncio.wait_for(second, 2) == 1
+        assert not writes.pending
+    asyncio.run(exercise())
+
+
 def test_pool_shutdown_allows_pending_transaction_to_finish(tmp_path):
     import sqlite3
     from contextlib import ExitStack, closing
@@ -173,6 +259,35 @@ def test_duplicate_submit_idempotent_and_preserves_score(web_client, opened_stud
     after_answers = _answer_rows(attempt_id)
     assert after_answers == original_answers
     assert [json.loads(r["answer_payload"])["answer"] for r in after_answers] == ["A", "B"]
+
+
+def test_lost_ack_stale_tab_and_versioned_submission(web_client, opened_student_attempt):
+    headers, attempt_id, pub, _ = opened_student_attempt
+    url = f"/api/student/attempts/{attempt_id}/"
+
+    def post(route, body):
+        return web_client.post(url + route, headers=headers, json=body)
+
+    img = {"name": "one", "mime_type": "image/png", "data_url": "data:image/png;base64,AAAA"}
+    legacy = {"answers": [{"question_id": "math/q1", "answer": "B", "images": [img]}]}
+    assert post("answers", legacy).json()["draft_revision"] == 1
+    update = {"base_revision": 1, "answers": [{"question_id": "math/q1", "answer": "A"}]}
+    assert post("answers", update).json()["draft_revision"] == 2
+    rows = _answer_rows(attempt_id)
+    assert post("answers", update).json()["draft_revision"] == 2
+    assert post("answers", legacy).status_code == 409
+    assert post("answers", {**legacy, "base_revision": 1}).status_code == 409
+    assert post("submit", {**legacy, "base_revision": 1}).status_code == 409
+    assert _answer_rows(attempt_id) == rows
+    reopened = web_client.post(f"/api/student/publications/{pub}/start", headers=headers).json()
+    assert reopened["attempt"]["draft_revision"] == 2
+    assert reopened["saved_answers"] == [{"question_id": "math/q1", "answer": "A", "images": [img]}]
+    assert post("answers", {"base_revision": 2, "answers": [
+        {"question_id": "math/q1", "answer": "A", "images": []},
+        {"question_id": "math/q2", "answer": "B"}]}).json()["draft_revision"] == 3
+    assert post("submit", {"base_revision": 3}).json()["attempt"]["score"] == 10
+    assert post("submit", {"base_revision": 3}).json()["attempt"]["submitted_answers_accepted"] is False
+    assert "images" not in json.loads(_answer_rows(attempt_id)[0]["answer_payload"])
 
 
 def test_concurrent_save_rejected_after_submit(web_client, opened_student_attempt, monkeypatch):

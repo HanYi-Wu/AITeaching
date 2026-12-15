@@ -8,6 +8,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { ImagePlus, Plus, Minus } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import { cn } from "../lib/utils";
 import { QUESTION_TYPE_OPTIONS, isChoiceQuestionType } from "../lib/questionTypes";
 import { ChoiceOptionsFields } from "./ChoiceOptionsFields";
 import { ImeInput } from "./ImeFields";
@@ -96,6 +97,20 @@ function BankGiLatexField({
         busy={busy}
         hideToolbar={hideToolbar}
       />
+    </div>
+  );
+}
+
+function JudgeAnswer({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  return (
+    <div role="group" aria-label="判断题正确答案" className="flex gap-2">
+      {(["T", "F"] as const).map(key => (
+        <button type="button" key={key} aria-pressed={value === key}
+          className={cn("or-button or-g48-pill-btn min-w-20", value === key && "or-button-primary or-g48-pill-btn-primary")}
+          onClick={() => onChange(key)}>
+          {key === "T" ? "正确" : "错误"}
+        </button>
+      ))}
     </div>
   );
 }
@@ -515,6 +530,10 @@ export function BankQuestionEditorPanel({
                     </div>
                   )}
                   <div className="mt-2">
+                    {(unifiedUi === "mixed" ? it.type : innerTypeForItems) === "judge" && !readAnswerLogic(it.answer) ? (
+                      <JudgeAnswer value={it.answer} onChange={next =>
+                        setDetail(updateGroupMemberField(detail, memberIdx, i, "answer", next))} />
+                    ) : <>
                     <AnswerRelationEditor teacher value={it.answer} onChange={next => {
                       setDetail(updateGroupMemberField(detail, memberIdx, i, "answer", next));
                     }} />
@@ -533,6 +552,7 @@ export function BankQuestionEditorPanel({
                       busy={busy}
                       hideToolbar={!advancedToolsOpen}
                     />}
+                    </>}
                   </div>
                   <div className="mt-2">
                     <BankGiLatexField
@@ -636,6 +656,10 @@ export function BankQuestionEditorPanel({
               )}
               <div className="block">
                 <span className="mb-1 block text-sm font-medium text-[var(--or-muted)]">{t("components:bankEditor.fieldAnswer")}</span>
+                {detail.question.type === "judge" && !readAnswerLogic(detail.question.answer) ? (
+                  <JudgeAnswer value={detail.question.answer} onChange={next =>
+                    setDetail({ ...detail, question: { ...detail.question, answer: next } })} />
+                ) : <>
                 <AnswerRelationEditor teacher value={detail.question.answer} onChange={next => setDetail({ ...detail, question: { ...detail.question, answer: next } })} />
                 {readAnswerLogic(detail.question.answer) ? <KatexText text={detail.question.answer} className="rounded-xl border border-[var(--or-success)] bg-[color-mix(in_srgb,var(--or-success-container)_70%,transparent)] p-3 text-sm text-[var(--or-on-success)]" /> : <LatexRichTextField
                   textAreaRef={answerRef}
@@ -648,6 +672,7 @@ export function BankQuestionEditorPanel({
                   busy={busy}
                   hideToolbar={!advancedToolsOpen}
                 />}
+                </>}
               </div>
               <div className="block">
                 <span className="mb-1 block text-sm font-medium text-[var(--or-muted)]">{t("components:bankEditor.fieldAnalysis")}</span>

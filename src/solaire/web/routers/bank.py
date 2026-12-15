@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 from fastapi import File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -20,7 +21,7 @@ router = APIRouter()
 
 
 @router.get("/api/resource/{rel_path:path}")
-def serve_resource_file(rel_path: str, request: Request) -> FileResponse:
+def serve_resource_file(rel_path: str, request: Request) -> Response:
     """Serve files under project resource/ (e.g. PrimeBrush SVG under …/image/)."""
     root = _require_root()
     resource = (root / "resource").resolve()
@@ -49,7 +50,17 @@ def serve_resource_file(rel_path: str, request: Request) -> FileResponse:
     headers = {"X-Content-Type-Options": "nosniff"}
     if is_svg:
         headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
-    return FileResponse(target, media_type=mt, headers=headers)
+    stat = target.stat()
+    if user and target.suffix.lower() in {".svg", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}:
+        # Authorize before revalidating. Never let an intermediary share exam assets.
+        identity = (user["id"], str(target), stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        tag = '"' + hashlib.sha256(repr(identity).encode()).hexdigest() + '"'
+        headers.update({"Cache-Control": "private, no-cache", "Vary": "Authorization, X-Solaire-Session", "ETag": tag})
+        if tag in [part.strip() for part in request.headers.get("if-none-match", "").split(",")]:
+            return Response(status_code=304, headers=headers)
+    else:
+        headers["Cache-Control"] = "private, no-store"
+    return FileResponse(target, media_type=mt, headers=headers, stat_result=stat)
 
 
 @router.get("/api/questions")

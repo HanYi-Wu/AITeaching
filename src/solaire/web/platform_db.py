@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import Future
+from queue import Empty, SimpleQueue
 from contextlib import closing, contextmanager
 from threading import Condition, Lock
 from datetime import datetime, timezone
@@ -11,7 +13,13 @@ from typing import Any
 
 from solaire.web import recent_projects
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
+
+DRAFT_HEAD_SQL = """CREATE TABLE IF NOT EXISTS attempt_draft_heads (
+    attempt_id TEXT PRIMARY KEY REFERENCES student_attempts(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(revision >= 1),
+    digest TEXT
+)"""
 
 CLASS_MEMBERSHIP_VIEW_SQL = """
 CREATE VIEW IF NOT EXISTS attempt_class_memberships AS
@@ -481,14 +489,62 @@ class _ExamConnections:
         self.closed = False
         self.readers = []
         self.writers = []
+        self.waiting = 0
+        self.commits = SimpleQueue()
+        self.commit_lock = Lock()
+
+    def commit_exam(self, operation):
+        """Take already waiting requests together; never acknowledge before COMMIT."""
+        result = Future()
+        self.commits.put((operation, result))
+        self.flush_through(result)
+        return result.result()
+
+    def flush_through(self, result):
+        with self.commit_lock:
+            while not result.done():
+                batch = []
+                for _ in range(16):
+                    try:
+                        batch.append(self.commits.get_nowait())
+                    except Empty:
+                        break
+                outcomes = []
+                try:
+                    with self.borrow(True) as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        for apply, _ in batch:
+                            db.execute("SAVEPOINT student_write")
+                            try:
+                                outcomes.append((apply(db), None))
+                            except Exception as exc:
+                                db.execute("ROLLBACK TO student_write")
+                                outcomes.append((None, exc))
+                            db.execute("RELEASE student_write")
+                except BaseException as exc:
+                    # A failed outer commit invalidates even successful savepoints.
+                    for _, waiting in batch:
+                        waiting.set_exception(exc)
+                    if not isinstance(exc, Exception):
+                        raise
+                else:
+                    for (_, waiting), (value, error) in zip(batch, outcomes, strict=True):
+                        if error is not None:
+                            waiting.set_exception(error)
+                        else:
+                            waiting.set_result(value)
 
     @contextmanager
     def borrow(self, write: bool):
         slots = self.writers if write else self.readers
         ready = self.write_ready if write else self.read_ready
         with ready:
-            if not ready.wait_for(lambda: self.closed or slots, timeout=15):
-                raise TimeoutError("Timed out waiting for an exam connection")
+            self.waiting += 1
+            try:
+                if not ready.wait_for(lambda: self.closed or slots, timeout=15):
+                    raise TimeoutError("Timed out waiting for an exam connection")
+            finally:
+                self.waiting -= 1
             if self.closed:
                 raise RuntimeError("Exam pool is shutting down")
             db = slots.pop()
@@ -514,6 +570,48 @@ class _ExamConnections:
 
 
 _exam_pool: _ExamConnections | None = None
+
+
+def exam_pool_status():
+    pool = _exam_pool
+    if pool is None:
+        return None
+    with pool.lock:
+        return {"busy": 5 - len(pool.readers) - len(pool.writers), "waiting": pool.waiting + pool.commits.qsize()}
+
+
+def commit_exam(root: Path, factory, operation):
+    pool = _exam_pool
+    if pool is not None and pool.root == root:
+        return pool.commit_exam(operation)
+    with exam_db(root, factory, write=True) as db:
+        db.execute("BEGIN IMMEDIATE")
+        return operation(db)
+
+
+def run_exam_group(jobs):
+    """Prepare a burst off the event loop, then flush only validated mutations."""
+    pool = _exam_pool
+    pending = []
+
+    for context, prepare, args, future in jobs:
+        def stage(root, factory, operation, ctx=context, result=future):
+            if pool is None or root != pool.root:
+                return commit_exam(root, factory, operation)
+            pending.append((lambda db: ctx.run(operation, db), result))
+            return result
+
+        try:
+            value = context.run(prepare, *args, commit=stage)
+        except Exception as exc:
+            future.set_exception(exc)
+        else:
+            if value is not future:  # Already sealed, or not using a pool.
+                future.set_result(value)
+    if pending:
+        for job in pending:
+            pool.commits.put(job)
+        pool.flush_through(pending[-1][1])
 
 
 @contextmanager
@@ -575,6 +673,11 @@ def init_platform_db(root: Path) -> None:
             with closing(sqlite3.connect(backup_dir / f"platform-before-v{SCHEMA_VERSION}-{stamp}.db")) as backup:
                 with closing(connect(root)) as source:
                     source.backup(backup)
+        if previous_version == 21:
+            # Already migrated. Do not re-run legacy roster repairs on current exams.
+            con.execute(DRAFT_HEAD_SQL)
+            con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            return
         # executescript commits pending transactions, so execute each complete DDL statement here.
         statement = ""
         for line in SCHEMA_SQL.splitlines(keepends=True):
@@ -641,6 +744,7 @@ def init_platform_db(root: Path) -> None:
         _ensure_column(con, "student_attempts", "class_membership_frozen", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(con, "student_attempts", "grading_completed_at", "TEXT")
         _ensure_column(con, "student_attempts", "grading_completed_by", "TEXT REFERENCES users(id) ON DELETE SET NULL")
+        con.execute(DRAFT_HEAD_SQL)
         con.execute(CLASS_MEMBERSHIP_VIEW_SQL)
         # Keep legacy records readable after the subject model became mandatory.
         con.execute("UPDATE paper_records SET subject = '通用' WHERE subject IS NULL OR TRIM(subject) = '' OR subject = '未分科'")

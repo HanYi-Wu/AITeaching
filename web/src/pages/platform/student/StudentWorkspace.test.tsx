@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -793,7 +793,9 @@ describe("StudentWorkspace", () => {
       await userEvent.click(screen.getByTestId("student-submit-attempt"));
       await userEvent.click(screen.getByRole("button", { name: "确认提交" }));
       await waitFor(() => expect(mocks.submitStudentAttempt).toHaveBeenCalledTimes(1));
-      await userEvent.upload(input, new File(["newer"], "newer.png", { type: "image/png" }));
+      // The dialog locks ordinary clicks, but the OS picker can finish late.
+      expect(input).toBeDisabled();
+      fireEvent.change(input, { target: { files: [new File(["newer"], "newer.png", { type: "image/png" })] } });
       await waitFor(() => expect(screen.getByText("newer.png")).toBeInTheDocument());
       await act(async () => finishSubmit({ attempt: { id: "attempt-img", status: "submitted" } }));
       expect(await screen.findByText("查看未确认的本机图片：Image Exam")).toBeInTheDocument();
@@ -980,7 +982,8 @@ describe("StudentWorkspace", () => {
       await userEvent.click(screen.getByRole("button", { name: "确认提交" }));
       await waitFor(() => expect(mocks.submitStudentAttempt).toHaveBeenCalledTimes(1));
       await indexedDb.waitForWrite();
-      await userEvent.type(answer, " later");
+      expect(answer).toBeDisabled();
+      fireEvent.change(answer, { target: { value: "sent later" } });
       indexedDb.release();
       expect((await screen.findAllByText("查看未确认的本机文本：Text Paper")).length).toBeGreaterThan(0);
       expect(screen.getAllByText("math/q1: sent later").length).toBeGreaterThan(0);

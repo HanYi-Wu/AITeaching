@@ -138,6 +138,14 @@ describe("BankQuestionEditorPanel User Journeys", () => {
   });
 
   describe("Single Question Mode", () => {
+    it("lets the teacher choose either judge answer when changing type", async () => {
+      render(<Wrapper initialDetail={singleDetail} />);
+      await selectOption(screen.getByRole("combobox", { name: /题型/ }), "judge");
+      expect(screen.getByRole("button", { name: "正确" })).toHaveAttribute("aria-pressed", "true");
+      await userEvent.click(screen.getByRole("button", { name: "错误" }));
+      expect(screen.getByRole("button", { name: "错误" })).toHaveAttribute("aria-pressed", "true");
+    });
+
     it("renders question details and mode switch without exposing its storage path", () => {
       render(<Wrapper initialDetail={{ ...singleDetail, storage_path: "resource/__teachers/private-hash/questions/q1.yaml" }} />);
 

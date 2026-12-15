@@ -34,6 +34,94 @@ function deferred<T>() {
 }
 
 describe("student save and submission isolation", () => {
+  it("seals just the last text delta in one versioned request on upgraded servers", async () => {
+    const data = start("one-request");
+    data.attempt.atomic_text_submit = true;
+    data.attempt.draft_revision = 7;
+    const {result} = renderHook(() => useStudentExam({user, onMessage: vi.fn(), onSubmitted: vi.fn()}));
+    await act(async () => { await result.current.open(data); });
+    act(() => result.current.setAnswer("q1", ""));
+    await act(async () => { await result.current.submitActiveAttempt(); });
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.submit.mock.calls[0][1]).toMatchObject({base_revision: 7, answers: [{question_id: "q1", answer: ""}]});
+  });
+  it("queues the last edit through a 30s outage and syncs only once on reconnect", async () => {
+    const data = start("offline30");
+    data.attempt.draft_revision = 0;
+    const {result} = renderHook(() => useStudentExam({user, onMessage: vi.fn(), onSubmitted: vi.fn()}));
+    const connection = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+    vi.useFakeTimers();
+    try {
+      await act(async () => { await result.current.open(data); });
+      act(() => result.current.setAnswer("q1", "1"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      act(() => result.current.setAnswer("q1", "2"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(mocks.save).not.toHaveBeenCalled();
+      mocks.save.mockResolvedValueOnce({draft_revision: 1});
+      connection.mockReturnValue(true);
+      await act(async () => { window.dispatchEvent(new Event("online")); });
+      expect(mocks.save).toHaveBeenCalledOnce();
+      expect(mocks.save.mock.calls[0][1]).toEqual([{question_id: "q1", answer: "2"}]);
+      expect(result.current.saveStatus).toBe("saved");
+    } finally {
+      connection.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+  it("recovers an unknown acknowledgement, then sends the newer edit before sealing", async () => {
+    const data = start("ack");
+    data.attempt.draft_revision = 4;
+    const onSubmitted = vi.fn();
+    const {result} = renderHook(() => useStudentExam({user, onMessage: vi.fn(), onSubmitted}));
+    await act(async () => { await result.current.open(data); });
+    act(() => result.current.setAnswer("q1", "intermediate"));
+    mocks.save.mockRejectedValueOnce(new TypeError("lost response"))
+      .mockResolvedValueOnce({draft_revision: 5}).mockResolvedValueOnce({draft_revision: 6});
+    await act(async () => { await result.current.saveActiveDraft(false); });
+    act(() => result.current.setAnswer("q1", "A"));
+    await act(async () => { await result.current.submitActiveAttempt(); });
+    expect(mocks.save.mock.calls[0]).toEqual(mocks.save.mock.calls[1]);
+    expect(mocks.save.mock.calls[2]).toEqual(["ack", [{question_id: "q1", answer: "A"}], 5]);
+    expect(mocks.submit.mock.calls[0][1]).toMatchObject({base_revision: 6});
+    expect(mocks.submit.mock.calls[0][1]).not.toHaveProperty("answers");
+    expect(onSubmitted).toHaveBeenCalledOnce();
+  });
+
+  it("keeps text ahead of photos and never seals after a failed upload", async () => {
+    const data = start("photos");
+    data.attempt.draft_revision = 0;
+    const {result} = renderHook(() => useStudentExam({user, onMessage: vi.fn(), onSubmitted: vi.fn()}));
+    await act(async () => { await result.current.open(data); });
+    const photo = {name: "a", mime_type: "image/png", data_url: "data:image/png;base64,YQ=="};
+    mocks.compress.mockResolvedValueOnce(photo);
+    await act(async () => { await result.current.setQuestionImages("q1", [new File(["a"], "a.png")] as unknown as FileList); });
+    act(() => result.current.setAnswer("q2", "C"));
+    mocks.save.mockResolvedValueOnce({draft_revision: 1}).mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce({draft_revision: 2});
+    await act(async () => { await result.current.submitActiveAttempt(); });
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(mocks.save.mock.calls[0][1]).toEqual([{question_id: "q2", answer: "C"}]);
+    expect(mocks.save.mock.calls[1][1][0].images).toEqual([photo]);
+    expect(result.current.uploadCount).toBe(1);
+    await act(async () => { await result.current.submitActiveAttempt(); });
+    expect(mocks.save).toHaveBeenCalledTimes(3);
+    expect(mocks.submit.mock.calls[0][1].base_revision).toBe(2);
+  });
+
+  it("pauses after a revision conflict without overwriting the other page", async () => {
+    const data = start("conflict");
+    data.attempt.draft_revision = 3;
+    const {result} = renderHook(() => useStudentExam({user, onMessage: vi.fn(), onSubmitted: vi.fn()}));
+    await act(async () => { await result.current.open(data); });
+    act(() => result.current.setAnswer("q1", "new"));
+    mocks.save.mockRejectedValueOnce(Object.assign(new Error("conflict"), {status: 409}));
+    await act(async () => { await result.current.saveActiveDraft(false); });
+    expect(result.current.versionConflict).toBe(true);
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+    expect(result.current.answers.q1).toBe("new");
+  });
   it("retries an unconfirmed deadline submission after reconnect without a personal limit", async () => {
     const onSubmitted = vi.fn();
     mocks.submit.mockRejectedValueOnce(new TypeError("offline"));
@@ -118,11 +206,14 @@ describe("student save and submission isolation", () => {
     await act(async () => { await result.current.open(start("new")); });
     await act(async () => { slowOpen.resolve({ images: {}, conflicts: {}, restored: false, issue: null }); expect(await oldOpen).toBe(false); });
     expect(result.current.activeAttempt?.id).toBe("new");
+    result.current.refreshEstimate("new", 1230);
+    result.current.refreshEstimate("old", 9700);
     const pending = deferred<{ attempt: { submitted_answers_accepted: boolean } }>();
     mocks.submit.mockReturnValueOnce(pending.promise);
     let submitting!: Promise<void>;
     act(() => { submitting = result.current.submitActiveAttempt(); });
     await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(1));
+    expect(result.current.submission?.estimate).toBe(1230);
     await act(async () => { await result.current.open(start("third")); });
     await act(async () => { pending.resolve({ attempt: { submitted_answers_accepted: true } }); await submitting; });
     expect(result.current.activeAttempt?.id).toBe("third");

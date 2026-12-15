@@ -1,4 +1,5 @@
 import dagre from "dagre";
+import { separateRelations } from "./relationLanes";
 import type { Edge, Node } from "@xyflow/react";
 import {
   DAGRE_GRAPH,
@@ -333,7 +334,7 @@ export function layoutWithForceDirected(
  * Handle 仍在圆心，便于布局引擎；实际绘制从圆周起止。
  */
 export function assignStraightEdges(edges: Edge[]): Edge[] {
-  return edges.map(
+  return separateRelations(edges.map(
     (e) =>
       ({
         ...e,
@@ -341,5 +342,5 @@ export function assignStraightEdges(edges: Edge[]): Edge[] {
         sourceHandle: "s",
         targetHandle: "t",
       }) as Edge,
-  );
+  ));
 }

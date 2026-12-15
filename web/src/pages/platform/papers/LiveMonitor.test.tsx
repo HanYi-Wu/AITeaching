@@ -13,9 +13,13 @@ vi.mock("../../../platform/platformRequest", () => ({
 }));
 
 it("combines the roster query and status without changing the overall count", async () => {
-  const {rerender} = render(<LiveMonitor publication="demo"/>);
+  const onReview = vi.fn();
+  const {rerender} = render(<LiveMonitor publication="demo" onReview={onReview}/>);
   const search = await screen.findByRole("searchbox", {name: "查找考生"});
   expect(screen.getByText(/暂用本地心跳/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", {name: "查看乙的答卷"})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "查看甲的答卷"}));
+  expect(onReview).toHaveBeenCalledWith("a");
   fireEvent.change(search, {target: {value: "s001"}});
   expect(screen.queryByText(/乙 · S002/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name: /需复核/}));

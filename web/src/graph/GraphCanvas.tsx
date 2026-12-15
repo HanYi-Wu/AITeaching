@@ -191,6 +191,25 @@ export function GraphCanvas({
   const nonFocusForceBootstrappedRef = useRef(false);
   const geometryRef = useRef<CanvasGeometry | null>(null);
   const rfRef = useRef<{ fitView: (opts?: { nodes?: { id: string }[]; duration?: number; padding?: number }) => void } | null>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    if (!viewport.current || typeof ResizeObserver === "undefined") return;
+    let width = 0;
+    let timer = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.round(entry.contentRect.width);
+      if (next <= 0) return;
+      setCompact(next < 520);
+      if (width && next !== width) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => rfRef.current?.fitView({ padding: 0.2, duration: 160 }), 100);
+      }
+      width = next;
+    });
+    observer.observe(viewport.current);
+    return () => { observer.disconnect(); window.clearTimeout(timer); };
+  }, []);
   const layoutClientRef = useRef<LayoutTaskClient | null>(null);
   const layoutRequestRef = useRef(0);
 
@@ -343,17 +362,18 @@ export function GraphCanvas({
       const dim = focusSet !== null && !(focusSet.has(e.source) && focusSet.has(e.target));
       const rt = (e.data as { relationType?: string } | undefined)?.relationType;
       const inFocusEdge = focusSet !== null && focusSet.has(e.source) && focusSet.has(e.target);
-      const showRelationLabel = Boolean(focusSet && inFocusEdge && rt);
+      const incident = selectedNodeId === e.source || selectedNodeId === e.target;
+      const showRelationLabel = Boolean(rt && (inFocusEdge || incident || (e.data?.lane != null && !dim)));
       const baseOp = focusSet === null ? 0.5 : dim ? 0.12 : 1;
       return {
         ...e,
         zIndex: 0,
         label: showRelationLabel ? i18n.t(`edgeKind.${rt}`, { ns: "graph", defaultValue: rt }) : undefined,
         labelShowBg: showRelationLabel,
-        style: { ...e.style, opacity: baseOp },
+        style: { ...e.style, opacity: incident ? 1 : baseOp },
       };
     }),
-    [edges, focusSet],
+    [edges, focusSet, selectedNodeId],
   );
 
   const handleNodeClick = useCallback((_: React.MouseEvent, node: Node) => {
@@ -427,7 +447,7 @@ export function GraphCanvas({
         <span className="hidden h-4 w-px bg-[var(--or-inset)]  sm:inline shrink-0" aria-hidden />
 
         {/* Relation type filters */}
-        <div className="flex items-center gap-x-2.5 gap-y-1 text-xs shrink-0 whitespace-nowrap">
+        <div className="flex items-center gap-x-2.5 gap-y-1 text-xs shrink-0 whitespace-nowrap sm:max-w-full sm:flex-wrap">
           <span className="text-[var(--or-muted)]  font-medium">{t("relTypeCanvas")}</span>
           {REL_KEYS.map((k) => (
             <label key={k} className="inline-flex cursor-pointer items-center gap-1.5 font-medium shrink-0">
@@ -475,7 +495,7 @@ export function GraphCanvas({
       ) : null}
 
       {/* ReactFlow canvas */}
-      <div className="relative flex-1">
+      <div className="relative min-h-0 flex-1" ref={viewport}>
         <ReactFlow
           className="or-g50-flow"
           ariaLabelConfig={ariaLabelConfig}
@@ -499,7 +519,7 @@ export function GraphCanvas({
         >
           <Background />
           <Controls />
-          <MiniMap zoomable pannable />
+          {!compact && <MiniMap zoomable pannable />}
         </ReactFlow>
       </div>
     </div>

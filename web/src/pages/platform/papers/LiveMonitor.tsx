@@ -5,12 +5,14 @@ const states = { not_started: "未开始", in_progress: "作答中", silent: "�
 type Entry = {id: string; display_name: string; student_no: string; saved: number; status: keyof typeof states; switches: number; signals: number};
 type Snapshot = {items: Entry[]; checked_at: string; presence_degraded?: boolean};
 
-export function LiveMonitor({ publication }: { publication: string }) {
+type Props = { publication: string; onReview?: (id: string) => void };
+
+export function LiveMonitor({ publication, onReview }: Props) {
   // Never carry the previous class roster or filter into another publication.
-  return <PublicationMonitor key={publication} publication={publication} />;
+  return <PublicationMonitor key={publication} publication={publication} onReview={onReview} />;
 }
 
-function PublicationMonitor({ publication }: { publication: string }) {
+function PublicationMonitor({ publication, onReview }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState(false);
   const [filter, setFilter] = useState("");
@@ -58,6 +60,8 @@ function PublicationMonitor({ publication }: { publication: string }) {
       {rows.map(row => <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2">
         <span>{row.display_name} · {row.student_no}</span><span>{states[row.status] ?? row.status}</span>
         <span className="text-xs text-or-muted">已存 {row.saved} 题 · 切屏 {row.switches} 次 · 节奏提示 {row.signals} 次</span>
+        {onReview && row.status === "submitted" && <button type="button" aria-label={`查看${row.display_name}的答卷`}
+          onClick={() => onReview(row.id)} className="or-button or-button-outline px-3 py-1.5 text-xs">查看答卷</button>}
       </div>)}
     </div>
   </section>;

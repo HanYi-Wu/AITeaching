@@ -94,7 +94,7 @@ interface GraphStore {
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   setSelectedNodeId: (id: string | null) => void;
-  setSelectedEdgeId: (id: string | null) => void;
+  setSelectedEdgeId: (id: string | null, nodeId?: string) => void;
 
   // View mode
   viewMode: ViewMode;
@@ -223,7 +223,7 @@ export const useGraphStore = create<GraphStore>((set) => ({
       return reconciled === s.relations ? s : { relations: reconciled };
     }),
   addGraphRelation: (rel) =>
-    set((s) => ({ relations: [...s.relations, rel] })),
+    set((s) => s.relations.some(r => r.id === rel.id) ? s : { relations: [...s.relations, rel] }),
   removeGraphRelations: (predicate) =>
     set((s) => ({ relations: s.relations.filter((r) => !predicate(r)) })),
   setKindCounts: (counts) => set({ kindCounts: counts }),
@@ -233,7 +233,7 @@ export const useGraphStore = create<GraphStore>((set) => ({
   selectedNodeId: null,
   selectedEdgeId: null,
   setSelectedNodeId: (id) => set({ selectedNodeId: id, selectedEdgeId: null }),
-  setSelectedEdgeId: (id) => set({ selectedEdgeId: id, selectedNodeId: null }),
+  setSelectedEdgeId: (id, nodeId) => set({ selectedEdgeId: id, selectedNodeId: nodeId ?? null }),
 
   viewMode: "mindmap",
   setViewMode: (mode) => set({ viewMode: mode }),

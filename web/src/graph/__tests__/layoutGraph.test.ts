@@ -1,6 +1,26 @@
 import { describe, expect, it } from "vitest";
 import type { Edge, Node } from "@xyflow/react";
 import { layoutWithForceDirected } from "../layoutGraph";
+import { separateRelations, relationCurve } from "../relationLanes";
+
+it("routes every parallel and reverse relation independently in both views", () => {
+  for (const mindMap of [true, false]) {
+    const edges = separateRelations([
+      { id: "1", source: "a", target: "b" },
+      { id: "2", source: "b", target: "a" },
+      { id: "3", source: "a", target: "b" },
+      { id: "4", source: "b", target: "a" },
+      { id: "5", source: "b", target: "c" },
+    ], mindMap);
+    expect(edges[4].data).toBeUndefined();
+    const curves = edges.slice(0, 4).map(edge => {
+      const x = edge.source === "a" ? 0 : 200;
+      return relationCurve(x, 0, 200 - x, 0, Number(edge.data?.lane));
+    });
+    expect(new Set(curves.map(c => c.labelY)).size).toBe(4);
+    expect(new Set(curves.map(c => c.path)).size).toBe(4);
+  }
+});
 
 describe("layoutWithForceDirected", () => {
   it("preserves duplicate, reversed, self, and missing-endpoint edge behavior", () => {

@@ -13,25 +13,33 @@ from .ocr import MAX_FILE_BYTES, extract_image_text, use_ocr_worker
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _page = asyncio.Semaphore(1)
+_waiting = 0
 
 
 @app.get("/health")
-def health():
+async def health():
     if not which("tesseract") or use_ocr_worker():
         raise HTTPException(503, "OCR 引擎不可用")
-    return {"ready": True}
+    return {"ready": True, "busy": _page.locked(), "waiting": _waiting}
 
 
 @app.post("/recognize")
 async def recognize(request: Request, lang: str = "chi_sim+eng"):
+    global _waiting
     if use_ocr_worker():
         raise HTTPException(503, "OCR 服务配置循环")
     if lang not in {"chi_sim+eng", "chi_sim", "eng", "eng+chi_sim"}:
         raise HTTPException(422, "OCR 容器仅安装中文简体和英文语言包。")
+    # One running, one waiting. Do not collect an unbounded backlog of large bodies.
+    if _waiting:
+        raise HTTPException(429, "OCR 正忙，请稍后重试。", headers={"Retry-After": "10"})
+    _waiting += 1
     try:
         await asyncio.wait_for(_page.acquire(), timeout=10)
     except TimeoutError:
         raise HTTPException(429, "OCR 正忙，请稍后重试。") from None
+    finally:
+        _waiting -= 1
     try:
         with tempfile.TemporaryDirectory(prefix="page-") as directory:
             image = Path(directory) / "upload"

@@ -11,6 +11,7 @@ import i18n from "../../i18n/i18n";
 import type { BankQuestionEditorPanelProps, QuestionJson } from "../../components/BankQuestionEditorPanel";
 import { invalidateBankPrefetch, prefetchBankListData } from "./bankPrefetch";
 import { BankWorkspace } from "./BankWorkspace";
+import { selectOption } from "../../test/selectOption";
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn(), blob: vi.fn(), error: vi.fn(), context: vi.fn() }));
 vi.mock("../../api/client", () => ({
@@ -195,6 +196,25 @@ describe("bank toolbar uses the current selection and edits", () => {
       expect(screen.getByRole("dialog", { name: menu.label })).not.toHaveClass("or-dialog");
       await userEvent.click(trigger);
     }
+  });
+
+  it("starts a judge draft with a valid key and no choice options", async () => {
+    const createdId = "数学/默认/第一题";
+    mocks.post.mockImplementationOnce(async (_: string, body: { question: QuestionJson }) => {
+      const baseGet = mocks.get.getMockImplementation()!;
+      mocks.get.mockImplementation(async (path: string) => path === `/api/bank/items/${encodeURIComponent(createdId)}`
+        ? { qualified_id: createdId, question: body.question, file_yaml: yaml.dump(body.question), storage_kind: "single" }
+        : baseGet(path));
+      return { ok: true, qualified_id: createdId };
+    });
+    mountWorkspace();
+    await userEvent.click(screen.getByRole("button", { name: /新建题目/ }));
+    await selectOption(screen.getByRole("combobox", { name: "题型" }), "judge");
+    await userEvent.click(screen.getByRole("button", { name: "创建空白草稿" }));
+    expect(mocks.post).toHaveBeenCalledWith("/api/bank/items", expect.objectContaining({
+      question: expect.objectContaining({ type: "judge", answer: "T", options: null }),
+    }));
+    await screen.findByTestId("editor-question-id");
   });
 
   it("keeps the create form open and reports a duplicate question conflict", async () => {

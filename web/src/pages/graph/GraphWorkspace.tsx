@@ -849,16 +849,13 @@ function GraphWorkspaceContent({
   }, [setSelectedNodeId, setPanelExpanded, setPanelTab]);
 
   const handleEdgeClick = useCallback((edgeId: string) => {
-    setSelectedEdgeId(edgeId);
-    setSelectedNodeId(null);
-    // Find nodes connected to this edge to open panel
     const rel = relations.find((r) => r.id === edgeId);
     if (rel) {
-      setSelectedNodeId(rel.from_node_id);
+      setSelectedEdgeId(edgeId, rel.from_node_id);
       setPanelExpanded(true);
       setPanelTab("edit");
     }
-  }, [setSelectedEdgeId, setSelectedNodeId, relations, setPanelExpanded, setPanelTab]);
+  }, [setSelectedEdgeId, relations, setPanelExpanded, setPanelTab]);
 
   const handlePaneClick = useCallback(() => {
     setSelectedNodeId(null);

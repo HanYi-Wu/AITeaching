@@ -16,7 +16,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from solaire.web.auth_api import current_platform_user, require_platform_root
-from solaire.web.platform_db import default_platform_root, platform_db_path
+from solaire.web.platform_db import default_platform_root, exam_pool_status, platform_db_path, SCHEMA_VERSION
+from solaire.web.papers import presence_store
+from solaire.web.management.rehearsal import verify_roundtrip
+from solaire.web import classroom_pressure
 from solaire.web.school_routes.common import _require_admin
 
 router = APIRouter()
@@ -27,10 +30,12 @@ class Measurements:
     def __init__(self):
         self.guard = threading.Lock()
         self.samples = deque(maxlen=2000)
+        self.seal_times = deque(maxlen=100)
         self.users = {}
         self.prune_at = 0
 
     def observe(self, user, route, status, started):
+        classroom_pressure.observe(route)
         now = time.monotonic()
         with self.guard:
             if now >= self.prune_at:
@@ -39,6 +44,14 @@ class Measurements:
             if user and user.get("id"):
                 self.users[user["id"]] = now
             self.samples.append((now, route, status, round((now-started)*1000)))
+            if status == 200 and route.endswith("/student/attempts/{attempt_id}/submit"):
+                self.seal_times.append((now, max(1, round((now-started)*1000))))
+
+    def submit_estimate(self):
+        cutoff = time.monotonic() - 1800
+        with self.guard:
+            recent = sorted(ms for stamp, ms in self.seal_times if stamp >= cutoff)
+        return recent[(len(recent)*90-1)//100] if len(recent) >= 5 else None
 
     def snapshot(self):
         cutoff = time.monotonic() - 300
@@ -89,8 +102,13 @@ def snapshot(root, *, daily=False, rehearse=False):
                 existing = _backups(root)
                 if not existing:
                     raise ValueError("尚无数据库备份")
+                if shutil.disk_usage(directory).free < existing[0].stat().st_size * 4 + 50 * 1024**2:
+                    raise ValueError("演练需要预留四份数据库副本的空间")
                 shutil.copyfile(existing[0], copy)
-                return _check(copy)
+                try:
+                    return {**_check(copy), **verify_roundtrip(copy, Path(folder))}
+                except sqlite3.DatabaseError as exc:
+                    raise ValueError("无法校验备份，请检查数据库版本及完整性") from exc
             source = platform_db_path(root).resolve()
             if shutil.disk_usage(directory).free < source.stat().st_size + 50 * 1024**2:
                 raise ValueError("剩余磁盘空间不足")
@@ -116,13 +134,31 @@ async def periodic_backup():
         await asyncio.sleep(3540)
 
 
+def _ocr_status():
+    if os.getenv("EH_OCR_WORKER") != "1":
+        return {"mode": "local"}
+    import httpx
+    try:
+        state = httpx.get("http://ocr:8100/health", timeout=1, trust_env=False).raise_for_status().json()
+        if state.get("ready") is True:
+            return {"mode": "worker", "busy": bool(state.get("busy")), "waiting": int(state.get("waiting", 0))}
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        pass
+    return {"mode": "unavailable"}
+
+
 @router.get("/admin/system/operations")
 def operations(request: Request, user: Annotated[dict, Depends(current_platform_user)]):
     _require_admin(user)
     root = require_platform_root()
     backups = _backups(root)
     path = platform_db_path(root)
+    presence = "sqlite"
+    if presence_store.enabled():
+        presence = "mysql" if presence_store.latest(["operations-read-only"]) is not None else "fallback"
     return {**request.app.state.measurements.snapshot(), "free": shutil.disk_usage(path.parent).free,
+            "schema": SCHEMA_VERSION, "pool": exam_pool_status(), "ocr": _ocr_status(), "presence": presence,
+            "exam_priority": classroom_pressure.busy(),
             "db_bytes": path.stat().st_size, "copies": len(backups), "automatic": os.getenv("EH_DAILY_BACKUP", "1") == "1",
             "last": datetime.fromtimestamp(backups[0].stat().st_mtime, timezone.utc).isoformat() if backups else None}
 

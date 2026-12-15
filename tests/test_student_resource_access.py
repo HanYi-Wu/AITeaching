@@ -25,6 +25,12 @@ def test_student_sees_assigned_images_but_not_other_resources(web_client, tmp_pa
     publication = published.json()['publication']['id']
     assert web_client.get('/api/resource/数学/默认/image/page.png', headers=headers).status_code == 403
     assert web_client.post(f'/api/student/publications/{publication}/start', headers=headers).status_code == 200
-    assert web_client.get('/api/resource/数学/默认/image/page.png', headers=headers).status_code == 200
+    url = '/api/resource/数学/默认/image/page.png'
+    first = web_client.get(url, headers=headers)
+    assert first.status_code == 200 and first.headers['cache-control'] == 'private, no-cache'
+    cached = {'If-None-Match': first.headers['etag']}
+    hit = web_client.get(url, headers={**headers, **cached})
+    assert hit.status_code == 304 and not hit.content
+    assert web_client.get(url, headers=cached).status_code == 401
     assert web_client.get('/api/resource/数学/默认/image/page.png').status_code == 401
     assert web_client.get('/api/resource/数学/默认/image/private.png', headers=headers).status_code == 403
