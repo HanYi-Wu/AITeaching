@@ -289,7 +289,12 @@ async def _execute_single_tool(
     # --- Stage 1.5: Authoritative user & school AI verification ---
     is_ai = is_tool_ai_powered(name)
     try:
-        verify_authoritative_actor_and_policy(ctx.platform_root or project_root, ctx.platform_user, is_ai_call=is_ai)
+        verify_authoritative_actor_and_policy(
+            ctx.platform_root or project_root,
+            ctx.platform_user,
+            is_ai_call=is_ai,
+            llm_root=project_root,
+        )
     except Exception as err:
         err_msg = str(err)
         err_code = "school_ai_disabled" if ("School AI" in err_msg or "AI API" in err_msg) else "user_inactive"
@@ -467,7 +472,12 @@ async def run_draft_tool_loop(
         )
         if len(read_batch) >= 2:
             try:
-                verify_authoritative_actor_and_policy(ctx.platform_root or project_root, ctx.platform_user, is_ai_call=False)
+                verify_authoritative_actor_and_policy(
+                    ctx.platform_root or project_root,
+                    ctx.platform_user,
+                    is_ai_call=False,
+                    llm_root=project_root,
+                )
             except Exception as err:
                 err_msg = str(err)
                 await emit("error", {"code": "user_inactive", "message": f"权限复核未通过: {err_msg}"})
@@ -527,7 +537,12 @@ async def run_draft_tool_loop(
         subtask_batch = consecutive_subtask_tool_indices(tcs, k, ctx, safety_mode)
         if len(subtask_batch) >= 2:
             try:
-                verify_authoritative_actor_and_policy(ctx.platform_root or project_root, ctx.platform_user, is_ai_call=True)
+                verify_authoritative_actor_and_policy(
+                    ctx.platform_root or project_root,
+                    ctx.platform_user,
+                    is_ai_call=True,
+                    llm_root=project_root,
+                )
             except Exception as err:
                 err_msg = str(err)
                 err_code = "school_ai_disabled" if ("School AI" in err_msg or "AI API" in err_msg) else "user_inactive"

@@ -171,3 +171,143 @@ def test_school_ai_import_rechecks_policy_after_review(
     with connect(tmp_path) as con:
         imported = con.execute("SELECT COUNT(*) FROM students WHERE school_id = ?", (school_id,)).fetchone()[0]
     assert imported == 0
+
+
+def test_policy_and_agent_verify_with_separate_platform_and_project_roots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Admin LLM overrides saved under project_root must be seen when platform_root is separate."""
+    from solaire.agent_layer.llm.llm_overrides import save_overrides_raw
+    from solaire.agent_layer.orchestrator import run_agent_turn
+    from solaire.agent_layer.session import create_session
+    from solaire.agent_layer.task_tracker import verify_authoritative_actor_and_policy
+    from solaire.web import state
+    from solaire.web.ai_pregrade_tasks import verify_security_context
+    from solaire.web.auth_service import bootstrap_admin
+
+    for key in ("SOLAIRE_LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SOLAIRE_USER_CONFIG_DIR", str(tmp_path / "user-ai"))
+
+    platform_root = tmp_path / "platform"
+    project_root = tmp_path / "workspace"
+    platform_root.mkdir()
+    project_root.mkdir()
+    monkeypatch.setattr(state, "get_root", lambda: project_root)
+
+    init_platform_db(platform_root)
+    admin = bootstrap_admin(platform_root, username="root_admin", password="Password123!", display_name="Admin")
+    school = create_school(platform_root, name="Split Root School")
+    school_id = school["id"]
+    update_school_ai_enabled(platform_root, school_id=school_id, ai_enabled=True)
+    import_teachers(
+        platform_root,
+        school_id=school_id,
+        teachers=[{"username": "teacher_split", "display_name": "Teacher Split", "subjects": "Math"}],
+    )
+    with connect(platform_root) as con, con:
+        teacher_row = con.execute("SELECT * FROM users WHERE username = 'teacher_split'").fetchone()
+        teacher = dict(teacher_row)
+        con.execute(
+            """
+            INSERT INTO paper_records (id, exam_id, title, subject, delivery_mode, owner_teacher_id, school_id, status, created_at, updated_at)
+            VALUES ('paper-split', 'exam-split', 'Split Paper', 'math', 'online', ?, ?, 'published', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+            """,
+            (teacher["id"], school_id),
+        )
+        con.execute(
+            """
+            INSERT INTO paper_records (id, exam_id, title, subject, delivery_mode, owner_teacher_id, school_id, status, created_at, updated_at)
+            VALUES ('paper-admin', 'exam-admin', 'Admin Paper', 'math', 'online', ?, NULL, 'published', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+            """,
+            (admin["id"],),
+        )
+
+    # Save API key ONLY in project_root (same scope as PUT /api/agent/llm-settings)
+    save_overrides_raw(project_root, {"api_key": "sk-workspace-configured"})
+
+    # 1. Explicit llm_root works even if platform_root has no llm_overrides.json
+    allowed = check_school_ai_allowed(platform_root, school_id=school_id, llm_root=project_root)
+    assert allowed["ai_available"] is True
+
+    # 2. Legacy call without llm_root falls back to active state.get_root()
+    allowed_legacy = check_school_ai_allowed(platform_root, school_id=school_id)
+    assert allowed_legacy["ai_available"] is True
+
+    # 3. Authoritative agent verification with platform_root + llm_root=project_root
+    verify_authoritative_actor_and_policy(
+        platform_root,
+        dict(teacher),
+        is_ai_call=True,
+        llm_root=project_root,
+    )
+
+    # 4. Pregrade security verification passes for both school teacher and global admin
+    with connect(platform_root) as con:
+        verify_security_context(
+            con,
+            platform_root,
+            paper_id="paper-split",
+            user_id=str(teacher["id"]),
+            project_root=project_root,
+        )
+        verify_security_context(
+            con,
+            platform_root,
+            paper_id="paper-admin",
+            user_id=str(admin["id"]),
+            project_root=project_root,
+        )
+
+    # 5. Orchestrator turn passes policy re-check when platform_root != project_root
+    from unittest.mock import MagicMock
+    from solaire.agent_layer import orchestrator as orch_mod
+
+    llm_called = False
+
+    async def _fake_llm(*_args: object, **_kwargs: object):
+        nonlocal llm_called
+        llm_called = True
+        return ("ok", [], {}, "", "stop")
+
+    monkeypatch.setattr(orch_mod, "_llm_round_call", _fake_llm)
+    events: list[tuple[str, dict[str, object]]] = []
+
+    async def _emit(event: str, data: dict[str, object]) -> None:
+        events.append((event, data))
+
+    session = create_session(project_root, owner_user_id=str(teacher["id"]))
+    asyncio.run(
+        run_agent_turn(
+            project_root,
+            session,
+            user_message="你好",
+            project_ctx={"_platform_user": dict(teacher), "_platform_root": platform_root},
+            router=MagicMock(),
+            emit=_emit,
+        )
+    )
+    assert llm_called is True
+    assert not [data for name, data in events if name == "error"]
+
+    # 6. Clearing the workspace API key immediately blocks all paths again
+    save_overrides_raw(project_root, {})
+    with pytest.raises(ValueError, match="AI API is not configured by admin"):
+        check_school_ai_allowed(platform_root, school_id=school_id, llm_root=project_root)
+    with pytest.raises(ValueError, match="AI API is not configured by admin"):
+        verify_authoritative_actor_and_policy(
+            platform_root,
+            dict(teacher),
+            is_ai_call=True,
+            llm_root=project_root,
+        )
+    with connect(platform_root) as con:
+        with pytest.raises(ValueError, match="AI API is not configured by admin"):
+            verify_security_context(
+                con,
+                platform_root,
+                paper_id="paper-admin",
+                user_id=str(admin["id"]),
+                project_root=project_root,
+            )

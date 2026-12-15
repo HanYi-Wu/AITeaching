@@ -3,6 +3,7 @@ import { ContentWithPrimeBrush as Content } from "../../../components/ContentWit
 import { formatAnswerLogic } from "../../../lib/answerLogic";
 import { platformRequest, buildQuery } from "../../../platform/platformRequest";
 import type { StudentResultRecord } from "../../../platform/auth";
+import { MistakeAiPanel, MistakeHintButton, useStudentAiStatus } from "./StudentAiAssist";
 
 type Entry = {
   id: string; title: string; subject?: string; question_id: string; attempt_id: string;
@@ -56,6 +57,7 @@ export function MistakeBook() {
 }
 
 function Review({ entry, onReviewed }: {entry: Entry; onReviewed: (record: Pick<Entry, "stage" | "due_at">) => void}) {
+  const aiStatus = useStudentAiStatus();
   const [question, setQuestion] = useState<Question>();
   const [show, setShow] = useState(false);
   const [error, setError] = useState("");
@@ -81,10 +83,14 @@ function Review({ entry, onReviewed }: {entry: Entry; onReviewed: (record: Pick<
     <Content text={question.content || question.question_id} />
     {Object.entries(question.options ?? {}).map(([key, text]) => <Content key={key} text={key + ". " + text} />)}
     <textarea rows={2} className="w-full rounded-lg border bg-or-page p-2" aria-label="复习作答" placeholder="先独立作答，再对照解析（仅作草稿，关闭清空）" />
-    {!show ? <button className="or-button or-button-primary p-2" onClick={() => setShow(true)}>对照答案</button> : <>
+    {!show ? <div className="flex flex-wrap items-start gap-2">
+      <button className="or-button or-button-primary p-2" onClick={() => setShow(true)}>对照答案</button>
+      <MistakeHintButton attemptId={entry.attempt_id} questionId={entry.question_id} status={aiStatus} />
+    </div> : <>
       <Content text={"上次作答：" + formatAnswerLogic(String(question.answer ?? (question.image_count ? "图片作答" : "未答")))} />
       <Content text={"参考答案：" + formatAnswerLogic(String(question.correct_answer ?? "见教师反馈"))} />
       <Content text={[question.analysis, question.feedback].filter(Boolean).join("\n")} />
+      <MistakeAiPanel attemptId={entry.attempt_id} questionId={entry.question_id} questionType={question.type} status={aiStatus} />
       <div className="flex gap-2"><button disabled={busy} className="or-button or-button-outline p-2" onClick={() => void rate(false)}>仍有疑问</button>
         <button disabled={busy} className="or-button or-button-primary p-2" onClick={() => void rate(true)}>已掌握</button></div>
       {error && <p role="alert">{error}</p>}

@@ -14,6 +14,7 @@ import { AnswerRelationEditor } from '../../../components/AnswerRelationEditor';
 import { ANSWER_LOGIC_PREFIX } from '../../../lib/answerLogic';
 import { loadSessionToken } from "../../../platform/session";
 import { buildQuery, downloadAuthorizedBlob, platformRequest } from "../../../platform/platformRequest";
+import { AiWeakSummary, MistakeAiPanel, resultHasMistakes, useStudentAiStatus } from "./StudentAiAssist";
 import "../../../ui-redesign/g54/g54.css";
 
 export function StudentNavButton({
@@ -251,6 +252,7 @@ export const StudentResultDetails = memo(function StudentResultDetails({ result 
 
 function AnswerReview({ result }: { result: StudentResultRecord }) {
   const [wrongOnly, setWrongOnly] = useState(false);
+  const aiStatus = useStudentAiStatus();
   const reviewAnswers = useMemo(
     () => (wrongOnly ? result.answers.filter((answer) => answer.is_correct === false) : result.answers),
     [result.answers, wrongOnly],
@@ -280,6 +282,12 @@ function AnswerReview({ result }: { result: StudentResultRecord }) {
           </div>
         ))}
       </div>
+
+      <AiWeakSummary
+        attemptId={result.attempt_id}
+        hasMistakes={resultHasMistakes(result)}
+        status={aiStatus}
+      />
 
       {result.publication_id && (
         <StudentPracticeComparisonCard publicationId={result.publication_id} />
@@ -381,6 +389,15 @@ function AnswerReview({ result }: { result: StudentResultRecord }) {
                   <span className="font-semibold">教师评语：</span>
                   <span>{answer.feedback}</span>
                 </p>
+              ) : null}
+
+              {answer.is_correct === false ? (
+                <MistakeAiPanel
+                  attemptId={result.attempt_id}
+                  questionId={answer.question_id}
+                  questionType={answer.type}
+                  status={aiStatus}
+                />
               ) : null}
             </article>
             </DeferredMount>

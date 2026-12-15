@@ -30,6 +30,7 @@ def verify_security_context(
     paper_id: str,
     user_id: str,
     require_ai: bool = True,
+    project_root: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Authoritatively verify current user account status, paper access, and school AI policy.
 
@@ -69,11 +70,16 @@ def verify_security_context(
     if not require_ai:
         return user, paper
     if school_id:
-        check_school_ai_allowed(root, school_id=school_id, _connection=con)
+        check_school_ai_allowed(root, school_id=school_id, _connection=con, llm_root=project_root)
     else:
         from solaire.web.school.policy import check_admin_ai_available
 
-        if not check_admin_ai_available(root):
+        ai_available = (
+            check_admin_ai_available(project_root, include_state_root=False)
+            if project_root is not None
+            else check_admin_ai_available(root)
+        )
+        if not ai_available:
             raise ValueError("AI API is not configured by admin")
 
     return user, paper
@@ -91,7 +97,13 @@ class AiPregradeTaskService:
             raise HTTPException(status_code=401, detail="未认证的用户")
         user_id = str(user["id"])
         with closing(connect(self.root)) as con, con:
-            fresh_user, _ = verify_security_context(con, self.root, paper_id=paper_id, user_id=user_id)
+            fresh_user, _ = verify_security_context(
+                con,
+                self.root,
+                paper_id=paper_id,
+                user_id=user_id,
+                project_root=self.project_root,
+            )
         if attempt_id:
             _paper_attempt_row(self.root, paper_id=paper_id, attempt_id=attempt_id, user=fresh_user)
         task_id = task_id or uuid.uuid4().hex
@@ -118,12 +130,25 @@ class AiPregradeTaskService:
         if record is None or record.task_type != "ai_pregrade" or (paper_id and record.source_id != paper_id):
             raise HTTPException(status_code=404, detail="AI预批改任务不存在")
         with closing(connect(self.root)) as con, con:
-            verify_security_context(con, self.root, paper_id=record.source_id, user_id=str(user["id"]), require_ai=False)
+            verify_security_context(
+                con,
+                self.root,
+                paper_id=record.source_id,
+                user_id=str(user["id"]),
+                require_ai=False,
+                project_root=self.project_root,
+            )
         return reconcile_task(self.project_root, record, user).model_dump()
 
     def _execute_worker(self, *, event, paper_id, user_id, attempt_id, max_attempts, max_questions_total):
         def verify(con):
-            return verify_security_context(con, self.root, paper_id=paper_id, user_id=user_id)
+            return verify_security_context(
+                con,
+                self.root,
+                paper_id=paper_id,
+                user_id=user_id,
+                project_root=self.project_root,
+            )
 
         def update(status, stage, progress=None, result=None, error=None):
             nonlocal event

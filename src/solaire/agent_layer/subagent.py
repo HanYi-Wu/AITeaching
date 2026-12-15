@@ -66,7 +66,10 @@ async def run_subagent(
         round_i += 1
         from solaire.agent_layer.task_tracker import verify_authoritative_actor_and_policy
         verify_authoritative_actor_and_policy(
-            inner_ctx.platform_root or inner_ctx.project_root, inner_ctx.platform_user, is_ai_call=True,
+            inner_ctx.platform_root or inner_ctx.project_root,
+            inner_ctx.platform_user,
+            is_ai_call=True,
+            llm_root=inner_ctx.project_root,
         )
         resp = await llm_chat(messages, tools=otools, temperature=0.2)
         if resp.tool_calls:

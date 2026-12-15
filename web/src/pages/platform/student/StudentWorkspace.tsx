@@ -30,6 +30,8 @@ import { formatSubjectLabel } from "../../../lib/subjectLabels";
 import { PlatformShell } from "../PlatformShell";
 import { GettingStartedChecklist } from "../GettingStartedChecklist";
 import { StudentNavButton, StudentAnalysisVisual, StudentResultDetails } from "./StudentPanels";
+import { AiWeakSummary, resultHasMistakes } from "./StudentAiAssist";
+import { resetStudentAiStatusCache } from "../../../platform/studentAiApi";
 import { StudentExamPanel } from "./StudentExamPanel";
 import { useStudentExam } from "./useStudentExam";
 import { prioritizeStudentTasks } from "./taskPriority";
@@ -141,6 +143,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
 
   const onExamSubmitted = useCallback((submissionMessage: string, receipt?: StudentAttemptRecord) => {
     if (accountIdRef.current !== user.id) return;
+    resetStudentAiStatusCache();
     // Only the authenticated receipt is authoritative. The regular versioned
     // refresh fills in analysis later, without two extra GETs per student at hand-in.
     if (receipt?.status === "submitted" && receipt.publication_id && receipt.id && receipt.title) {
@@ -159,6 +162,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
   useEffect(() => {
     if (renderedAccountRef.current === user.id) return;
     renderedAccountRef.current = user.id;
+    resetStudentAiStatusCache();
     setProfile(user);
     setActiveView(user.must_change_password ? "account" : "home");
     setPapers([]);
@@ -452,6 +456,7 @@ export function StudentWorkspace({ user, onLogout }: Props) {
     setMessage(null);
     try {
       const data = await startStudentPaper(paper.publication_id);
+      resetStudentAiStatusCache();
       if (epoch !== navigationEpochRef.current) return;
       if (await exam.open(data) && epoch === navigationEpochRef.current) setActiveView("exam");
     } catch (e) {
@@ -916,6 +921,9 @@ export function StudentWorkspace({ user, onLogout }: Props) {
                     <span className="font-mono font-semibold text-[var(--or-text)]">{Math.round(Number(latestResult.time_spent_seconds || 0) / 60)} 分钟</span>
                   </p>
                 </div>
+                {latestResult.show_results ? (
+                  <AiWeakSummary attemptId={latestResult.attempt_id} hasMistakes={resultHasMistakes(latestResult)} />
+                ) : null}
               </section>
             ) : null}
           </section>

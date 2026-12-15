@@ -426,8 +426,10 @@ def invoke_registered_tool(name: str, args: dict[str, Any], ctx: InvocationConte
         from solaire.agent_layer.task_tracker import verify_authoritative_actor_and_policy
         from solaire.agent_layer.failure_recovery import is_tool_ai_powered
         verify_authoritative_actor_and_policy(
-            ctx.platform_root or ctx.project_root, ctx.platform_user,
+            ctx.platform_root or ctx.project_root,
+            ctx.platform_user,
             is_ai_call=is_tool_ai_powered(name),
+            llm_root=ctx.project_root,
         )
         return rt.handler(ctx, args)
     except PermissionError as exc:

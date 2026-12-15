@@ -366,7 +366,12 @@ async def run_agent_turn(
     page_context_brief = format_page_context_brief(page_ctx_dict if page_ctx_dict else None)
 
     try:
-        verify_authoritative_actor_and_policy(ctx.platform_root or project_root, ctx.platform_user, is_ai_call=False)
+        verify_authoritative_actor_and_policy(
+            ctx.platform_root or project_root,
+            ctx.platform_user,
+            is_ai_call=False,
+            llm_root=project_root,
+        )
     except Exception as e:
         await emit("error", {"code": "user_inactive", "message": f"权限复核未通过: {e}"})
         save_session(project_root, session)
@@ -609,7 +614,12 @@ async def run_agent_turn(
         peak_context_est = max(peak_context_est, prompt_token_est)
 
         try:
-            verify_authoritative_actor_and_policy(ctx.platform_root or project_root, ctx.platform_user, is_ai_call=True)
+            verify_authoritative_actor_and_policy(
+                ctx.platform_root or project_root,
+                ctx.platform_user,
+                is_ai_call=True,
+                llm_root=project_root,
+            )
         except Exception as e:
             err_msg = str(e)
             code = "school_ai_disabled" if ("School AI" in err_msg or "AI API" in err_msg) else "user_inactive"

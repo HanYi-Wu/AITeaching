@@ -36,15 +36,30 @@ def update_school_ai_enabled(root: Path, *, school_id: str, ai_enabled: bool) ->
     return school
 
 
-def check_admin_ai_available(root: Path | None = None) -> bool:
+def check_admin_ai_available(root: Path | None = None, *, include_state_root: bool = True) -> bool:
     """Check whether platform admin has configured LLM credentials."""
     try:
         from solaire.agent_layer.llm.router import load_llm_settings
         from solaire.web import state
 
-        target_root = root or state.get_root()
-        settings = load_llm_settings(target_root)
-        return bool(settings.api_key)
+        candidates: list[Path | None] = []
+        seen: set[Path] = set()
+
+        def _add(candidate: Path | None) -> None:
+            if candidate is None:
+                return
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                candidates.append(candidate)
+
+        _add(root)
+        if include_state_root:
+            _add(state.get_root())
+        if not candidates:
+            candidates.append(None)
+
+        return any(bool(load_llm_settings(candidate).api_key) for candidate in candidates)
     except Exception:
         return False
 
@@ -54,13 +69,17 @@ def get_school_ai_status(
     *,
     school_id: str,
     _ai_available: bool | None = None,
+    llm_root: Path | None = None,
 ) -> dict[str, Any]:
     """Read authoritative school AI settings and availability from live DB."""
     school = get_school(root, school_id=school_id)
     ai_enabled = bool(int(school.get("ai_enabled") or 0))
     school_status = str(school.get("status") or "")
     if _ai_available is None:
-        _ai_available = check_admin_ai_available(root)
+        if llm_root is not None:
+            _ai_available = check_admin_ai_available(llm_root, include_state_root=False)
+        else:
+            _ai_available = check_admin_ai_available(root)
     return {
         "school": school,
         "ai_available": _ai_available,
@@ -75,6 +94,7 @@ def check_school_ai_allowed(
     school_id: str,
     _connection: sqlite3.Connection | None = None,
     _ai_available: bool | None = None,
+    llm_root: Path | None = None,
 ) -> dict[str, Any]:
     """Authoritative runtime verification for AI invocation.
 
@@ -97,7 +117,10 @@ def check_school_ai_allowed(
     if str(school.get("status") or "") != "active":
         raise ValueError("school is not active")
     if _ai_available is None:
-        _ai_available = check_admin_ai_available(root)
+        if llm_root is not None:
+            _ai_available = check_admin_ai_available(llm_root, include_state_root=False)
+        else:
+            _ai_available = check_admin_ai_available(root)
     ai_available = _ai_available
     if not ai_available:
         raise ValueError("AI API is not configured by admin")

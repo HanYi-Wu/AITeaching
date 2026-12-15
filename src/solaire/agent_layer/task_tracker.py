@@ -56,6 +56,7 @@ def verify_authoritative_actor_and_policy(
     *,
     is_ai_call: bool = False,
     connection: sqlite3.Connection | None = None,
+    llm_root: Path | None = None,
 ) -> dict[str, Any]:
     """Verify live user validity, role, and school AI policy against authoritative SQLite DB.
 
@@ -64,6 +65,9 @@ def verify_authoritative_actor_and_policy(
     """
     if platform_user is None:
         return {}
+
+    if str(platform_user.get("role") or "") == "student":
+        raise PermissionError("学生端不开放教师通用智能体")
 
     user_id = str(platform_user.get("id") or "").strip()
     if not user_id:
@@ -85,13 +89,20 @@ def verify_authoritative_actor_and_policy(
             raise PermissionError("当前用户不存在或已被删除")
         if str(user_row.get("status") or "") != "active":
             raise PermissionError("当前用户账号已被禁用或失效")
+        if str(user_row.get("role") or "") == "student":
+            raise PermissionError("学生端不开放教师通用智能体")
 
         for key in ("role", "status", "school_id"):
             platform_user[key] = user_row.get(key)
 
         school_id = user_row.get("school_id")
         if is_ai_call and school_id:
-            check_school_ai_allowed(project_root, school_id=str(school_id), _connection=con)
+            check_school_ai_allowed(
+                project_root,
+                school_id=str(school_id),
+                _connection=con,
+                llm_root=llm_root,
+            )
 
         return user_row
 
@@ -223,7 +234,12 @@ async def handle_confirmation_resume(
     # Re-verify live actor validity and school AI policy
     try:
         is_ai = _tool_requires_ai(pending.tool_name)
-        verify_authoritative_actor_and_policy(ctx.platform_root or project_root, ctx.platform_user, is_ai_call=is_ai)
+        verify_authoritative_actor_and_policy(
+            ctx.platform_root or project_root,
+            ctx.platform_user,
+            is_ai_call=is_ai,
+            llm_root=project_root,
+        )
     except Exception as err:
         err_msg = str(err)
         err_code = "school_ai_disabled" if ("School AI" in err_msg or "AI API" in err_msg) else "user_inactive"

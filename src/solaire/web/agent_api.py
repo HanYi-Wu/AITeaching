@@ -12,7 +12,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,7 +33,14 @@ from solaire.web.actor_scope import teacher_graph_root
 from solaire.web.exam_service import _iter_exam_workspace_dirs
 from solaire.web.public_access import _authenticated_user, public_mode_enabled
 
-router = APIRouter(prefix="/agent", tags=["agent"])
+def _reject_student_actor(request: Request) -> None:
+    actor = getattr(request.state, "platform_user", None)
+    user = actor if isinstance(actor, dict) else _authenticated_user(request)
+    if isinstance(user, dict) and user.get("role") == "student":
+        raise HTTPException(status_code=403, detail="学生端不开放教师通用智能体")
+
+
+router = APIRouter(prefix="/agent", tags=["agent"], dependencies=[Depends(_reject_student_actor)])
 
 
 def iter_agent_turn_sse(*args: Any, **kwargs: Any):

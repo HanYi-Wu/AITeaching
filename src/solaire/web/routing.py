@@ -9,6 +9,7 @@ from solaire.web.auth_api import router as auth_router
 from solaire.web.paper_api import router as paper_router
 from solaire.web.school_api import router as school_router
 from solaire.web.student_api import router as student_router
+from solaire.web.student_ai_api import router as student_ai_router
 from solaire.web.management.access_routes import router as management_access_router
 from solaire.web.management.audit_routes import router as management_audit_router
 from solaire.web.management.settings_routes import router as management_settings_router
@@ -35,6 +36,7 @@ from solaire.web.routers import (
 def register_routes(app: FastAPI) -> None:
     for router in (
         student_router,  # High-volume exam requests shouldn't scan all management routes.
+        student_ai_router,
         agent_router,
         auth_router,
         school_router,
